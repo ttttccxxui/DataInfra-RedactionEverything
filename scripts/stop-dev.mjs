@@ -63,7 +63,7 @@ if (process.platform === 'win32') {
   run('bash', [
     '-lc',
     [
-      'pkill -f "vllm serve|scripts/ocr_server.py|scripts/mac_visual_server.py|uvicorn app.main:app|vite --host|llama-server" >/dev/null 2>&1 || true',
+      'pkill -f "vllm serve|scripts/ocr_server.py|scripts/mac_ocr_server.py|scripts/mac_visual_server.py|uvicorn app.main:app|vite --host|llama-server" >/dev/null 2>&1 || true',
       'for port in 3000 8000 8080 8082 8090 8091 8118; do ' +
         'if command -v fuser >/dev/null 2>&1; then fuser -k "${port}/tcp" >/dev/null 2>&1 || true; ' +
         'elif command -v lsof >/dev/null 2>&1; then pids=$(lsof -ti "tcp:${port}" 2>/dev/null); [ -n "$pids" ] && kill -TERM $pids >/dev/null 2>&1 || true; fi; ' +

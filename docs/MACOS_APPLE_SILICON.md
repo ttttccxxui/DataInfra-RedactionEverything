@@ -7,9 +7,9 @@ This guide explains how to run the full 5-service stack natively on **macOS Appl
 | Service | Port | macOS 16GB Backend | Typical RSS |
 |---|---:|---|---:|
 | HaS Text NER | `8080` | Homebrew `llama-server` (Metal GPU `-ngl -1`) + `has_4.0_0.6B.gguf` | ~1.5–2.0 GB |
-| PaddleOCR | `8082` | Isolated `.venv-ocr`, `paddlepaddle==3.3.0` + `paddleocr[doc-parser]==3.7.0` (`OCR_ALLOW_CPU=1`, `OCR_VL_ENABLED=0`) | ~1.1–2.5 GB |
-| Visual Features | `8090` | Isolated `.venv-vision`, `backend/scripts/mac_visual_server.py` (YOLOWorld MPS + OpenCV QR/Red-Seal) | ~0.7 GB |
-| FastAPI Backend | `8000` | Isolated `.venv`, lightweight `backend/requirements-ci.txt` | ~0.2 GB |
+| OCR | `8082` | Isolated `.venv-ocr`, `backend/scripts/mac_ocr_server.py` (Apple Vision Neural Engine / Metal GPU by default; set `MAC_OCR_BACKEND=paddle` to use PaddleOCR CPU) | ~0.15 GB (~1.5 GB w/ Paddle) |
+| Visual Features | `8090` | Isolated `.venv-vision`, `backend/scripts/mac_visual_server.py` (YOLOWorld MPS with cached CLIP embeddings + OpenCV QR/Red-Seal) | ~0.5–0.7 GB |
+| FastAPI Backend | `8000` | Isolated `.venv`, lightweight `backend/requirements-ci.txt` (includes `IOAccelerator` GPU memory telemetry on macOS) | ~0.2 GB |
 | Vite Frontend | `3000` | Native Node + Vite | ~0.15 GB |
 
 > On 32GB+ Apple Silicon Macs, you may optionally run `LocateAnything-3B` with `LOCATE_ANYTHING_DEVICE=mps` via `backend/scripts/locate_anything_server.py`. On 16GB Macs, use `mac_visual_server.py` (default in `scripts/dev-mac.mjs`) to avoid heavy swap thrashing.

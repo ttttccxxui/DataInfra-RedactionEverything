@@ -5,7 +5,7 @@
  *
  * Services:
  *  - 8080: llama-server (Metal GPU) serving HaS_4.0_0.6B GGUF
- *  - 8082: PaddleOCR PP-StructureV3 (.venv-ocr, OCR_ALLOW_CPU=1, OCR_VL_ENABLED=0)
+ *  - 8082: Apple Vision OCR (Neural Engine / Metal GPU) by default, or PaddleOCR CPU (.venv-ocr) via MAC_OCR_BACKEND=paddle
  *  - 8090: Mac Visual Features (.venv-vision, YOLOWorld on MPS + OpenCV QR/red-seal)
  *  - 8000: FastAPI Backend (.venv)
  *  - 3000: Vite Frontend
@@ -74,8 +74,9 @@ const env = {
   BATCH_RECOGNITION_PAGE_CONCURRENCY: fileEnv.BATCH_RECOGNITION_PAGE_CONCURRENCY || '1',
   HAS_NER_MAX_PARALLEL_REQUESTS: fileEnv.HAS_NER_MAX_PARALLEL_REQUESTS || '1',
   VISUAL_FEATURES_CONCURRENCY: fileEnv.VISUAL_FEATURES_CONCURRENCY || '1',
-  VISION_DUAL_PIPELINE_PARALLEL: fileEnv.VISION_DUAL_PIPELINE_PARALLEL || 'false',
+  VISION_DUAL_PIPELINE_PARALLEL: fileEnv.VISION_DUAL_PIPELINE_PARALLEL || 'true',
   SERIALIZE_SHARED_GPU_MODELS: fileEnv.SERIALIZE_SHARED_GPU_MODELS || 'true',
+  MAC_OCR_BACKEND: fileEnv.MAC_OCR_BACKEND || 'apple_vision',
 };
 
 const backendPython = path.resolve(repoRoot, env.MAC_BACKEND_VENV || '.venv', 'bin', 'python');
@@ -255,9 +256,20 @@ async function main() {
     await waitJson(`http://127.0.0.1:${locatePort}/health`, (b) => b.ready === true, 'mac-visual', 240000, visualChild);
   }
 
-  // 3. PaddleOCR PP-StructureV3 (8082, CPU)
+  // 3. OCR Service (8082): Apple Vision (Neural Engine / Metal) by default, PaddleOCR CPU fallback
   await ensurePortFree(8082, 'ocr-server');
-  const ocrChild = spawnLogged('ocr-server', ocrPython, ['scripts/ocr_server.py'], { cwd: backendDir });
+  const requestedOcrBackend = String(env.MAC_OCR_BACKEND || 'apple_vision').trim().toLowerCase();
+  let ocrScript = 'scripts/ocr_server.py';
+  if (requestedOcrBackend !== 'paddle') {
+    const probe = spawnSync(ocrPython, ['-c', 'import Vision, Quartz'], { stdio: 'ignore' });
+    if (probe.status === 0) {
+      ocrScript = 'scripts/mac_ocr_server.py';
+    } else {
+      console.warn('[dev-mac] pyobjc Vision unavailable in .venv-ocr; falling back to scripts/ocr_server.py (CPU)');
+    }
+  }
+  console.log(`[dev-mac] starting OCR service via ${ocrScript}`);
+  const ocrChild = spawnLogged('ocr-server', ocrPython, [ocrScript], { cwd: backendDir });
   await waitJson('http://127.0.0.1:8082/health', (b) => b.ready === true, 'ocr-server', 300000, ocrChild);
 
   // 4. FastAPI Backend (8000)

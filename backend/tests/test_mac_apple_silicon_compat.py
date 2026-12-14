@@ -102,3 +102,59 @@ def test_locate_anything_server_importable_from_backend_root() -> None:
 
     assert callable(la_server.health)
     assert callable(la_server.detect)
+
+
+def test_apple_silicon_gpu_memory_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from app.core import gpu_memory
+
+    # Non-darwin must immediately return None without spawning subprocesses
+    monkeypatch.setattr(gpu_memory.sys, "platform", "linux")
+    assert gpu_memory._query_gpu_memory_apple_silicon() is None
+
+    # Darwin parses IOAccelerator + hw.memsize accurately
+    monkeypatch.setattr(gpu_memory.sys, "platform", "darwin")
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[0] == "ioreg":
+            return SimpleNamespace(
+                returncode=0,
+                stdout='"PerformanceStatistics" = {"Alloc system memory"=4294967296,"In use system memory"=2147483648}',
+            )
+        if cmd[0] == "sysctl":
+            return SimpleNamespace(returncode=0, stdout="8589934592\n")
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    mem = gpu_memory._query_gpu_memory_apple_silicon()
+    assert mem == {"used_mb": 2048, "total_mb": 8192}
+
+
+def test_mac_ocr_server_rect_conversion_and_health(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    import scripts.mac_ocr_server as mac_ocr
+
+    x, y, w, h = mac_ocr.vision_rect_to_top_left(0.1, 0.2, 0.5, 0.1)
+    assert x == pytest.approx(0.1)
+    assert y == pytest.approx(0.7)
+    assert w == pytest.approx(0.5)
+    assert h == pytest.approx(0.1)
+
+    monkeypatch.setattr(mac_ocr, "_ready", True)
+    health = asyncio.run(mac_ocr.health())
+    assert health["status"] == "online"
+    assert health["runtime"] == "apple-vision"
+    assert health["runtime_mode"] == "gpu"
+    assert health["gpu_available"] is True
+    assert health["cpu_fallback_risk"] is False
+    assert health["structure_ready"] is True
+
+
+def test_mac_visual_imgsz_bucketing() -> None:
+    import scripts.mac_visual_server as mac_visual
+
+    assert mac_visual.MacVisualService._bucket_imgsz(600, 480) == 640
+    assert mac_visual.MacVisualService._bucket_imgsz(876, 620) == 896
+    assert mac_visual.MacVisualService._bucket_imgsz(1240, 1753) == 1024
