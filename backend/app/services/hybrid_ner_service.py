@@ -729,6 +729,8 @@ class HybridNERService:
                     break
                 end = pos + len(value)
                 if not any(not (end <= s or pos >= e) for s, e in existing_ranges):
+                    raw_conf = getattr(source_entity, "confidence", None)
+                    propagated_conf = min(float(raw_conf), 0.9) if raw_conf is not None else 0.9
                     propagated.append(Entity(
                         id=f"has_propagated_{len(propagated)}",
                         text=value,
@@ -736,7 +738,7 @@ class HybridNERService:
                         start=pos,
                         end=end,
                         page=getattr(source_entity, "page", 1),
-                        confidence=min(float(getattr(source_entity, "confidence", 0.9)), 0.9),
+                        confidence=propagated_conf,
                         source="has",
                         coref_id=source_entity.coref_id or f"semantic:{source_entity.type}:{value}",
                     ))

@@ -20,9 +20,13 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from locate_anything_eval import LocateAnythingWorker, _parse_boxes, _resize_for_inference
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+
+try:
+    from locate_anything_eval import LocateAnythingWorker, _parse_boxes, _resize_for_inference
+except ImportError:
+    from scripts.locate_anything_eval import LocateAnythingWorker, _parse_boxes, _resize_for_inference
 
 
 def _env_flag(name: str, default: str = "0") -> bool:
@@ -782,11 +786,12 @@ async def health() -> dict[str, Any]:
     try:
         import torch
 
-        gpu_available = bool(torch.cuda.is_available())
+        mps_ok = bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
+        gpu_available = bool(torch.cuda.is_available() or mps_ok)
     except Exception:
         gpu_available = False
     if service.ready:
-        runtime_mode = "gpu" if str(service.device).startswith("cuda") else "cpu"
+        runtime_mode = "gpu" if str(service.device).startswith(("cuda", "mps")) else "cpu"
     else:
         # Still loading: report the device the GPU-only load is targeting.
         runtime_mode = "gpu" if gpu_available else "cpu"

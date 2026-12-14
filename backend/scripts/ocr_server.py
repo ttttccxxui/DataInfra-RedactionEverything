@@ -108,6 +108,10 @@ def _structure_enabled() -> bool:
     return os.environ.get("OCR_STRUCTURE_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _allow_cpu() -> bool:
+    return os.environ.get("OCR_ALLOW_CPU", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _require_gpu_or_exit() -> None:
     global _paddle_device
     try:
@@ -116,17 +120,33 @@ def _require_gpu_or_exit() -> None:
         print(f"[OCR] FATAL: paddle is not installed: {exc}", flush=True)
         _fatal(1)
 
+    allow_cpu = _allow_cpu()
     if not paddle.is_compiled_with_cuda():
+        if allow_cpu:
+            paddle.set_device("cpu")
+            _paddle_device = str(paddle.get_device())
+            print(f"[OCR] Paddle CPU mode enabled (OCR_ALLOW_CPU=1): device={_paddle_device}", flush=True)
+            return
         print("[OCR] FATAL: installed Paddle build has no CUDA support.", flush=True)
         _fatal(1)
 
     try:
         gpu_count = paddle.device.cuda.device_count()
     except Exception as exc:
+        if allow_cpu:
+            paddle.set_device("cpu")
+            _paddle_device = str(paddle.get_device())
+            print(f"[OCR] Paddle CPU mode fallback (OCR_ALLOW_CPU=1): device={_paddle_device} ({exc})", flush=True)
+            return
         print(f"[OCR] FATAL: failed to enumerate CUDA devices: {exc}", flush=True)
         _fatal(1)
 
     if gpu_count < 1:
+        if allow_cpu:
+            paddle.set_device("cpu")
+            _paddle_device = str(paddle.get_device())
+            print(f"[OCR] Paddle CPU mode enabled (OCR_ALLOW_CPU=1, no CUDA GPU): device={_paddle_device}", flush=True)
+            return
         print("[OCR] FATAL: no CUDA device is visible to Paddle.", flush=True)
         _fatal(1)
 
@@ -135,6 +155,11 @@ def _require_gpu_or_exit() -> None:
         _paddle_device = str(paddle.get_device())
         print(f"[OCR] Paddle GPU ready: device={_paddle_device}, visible_gpus={gpu_count}", flush=True)
     except Exception as exc:
+        if allow_cpu:
+            paddle.set_device("cpu")
+            _paddle_device = str(paddle.get_device())
+            print(f"[OCR] Paddle CPU mode fallback (OCR_ALLOW_CPU=1): device={_paddle_device} ({exc})", flush=True)
+            return
         print(f"[OCR] FATAL: failed to select Paddle GPU: {exc}", flush=True)
         _fatal(1)
 
@@ -147,8 +172,9 @@ def trim_cuda_cache(label: str) -> None:
     try:
         import paddle
 
-        paddle.device.cuda.empty_cache()
-        print(f"[OCR] CUDA cache trimmed after {label}", flush=True)
+        if paddle.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0:
+            paddle.device.cuda.empty_cache()
+            print(f"[OCR] CUDA cache trimmed after {label}", flush=True)
     except Exception:
         pass
 
@@ -885,6 +911,7 @@ async def health() -> dict[str, Any]:
     except Exception:
         pass
 
+    allow_cpu = _allow_cpu()
     runtime_mode = "gpu" if gpu_ok and str(device).lower().startswith("gpu") else "cpu"
     return {
         "status": "online" if _ready else "offline",
@@ -894,8 +921,8 @@ async def health() -> dict[str, Any]:
         "runtime_mode": runtime_mode,
         "gpu_available": gpu_ok,
         "device": device or "unknown",
-        "gpu_only_mode": True,
-        "cpu_fallback_risk": runtime_mode != "gpu",
+        "gpu_only_mode": not allow_cpu,
+        "cpu_fallback_risk": (runtime_mode != "gpu") and (not allow_cpu),
         "structure_ready": _structure is not None,
     }
 
