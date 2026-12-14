@@ -2,6 +2,7 @@
 文件解析服务
 支持 Word/PDF/图片 文件的内容提取
 """
+import asyncio
 import logging
 import os
 import sys
@@ -337,6 +338,9 @@ class FileParser:
     async def _parse_docx(self, file_path: str) -> ParseResult:
         """解析 Word 文档 (.docx)"""
         _validate_path(file_path)
+        return await asyncio.to_thread(self._parse_docx_sync, file_path)
+
+    def _parse_docx_sync(self, file_path: str) -> ParseResult:
         doc = Document(file_path)
 
         paragraphs = []
@@ -372,6 +376,9 @@ class FileParser:
     async def _parse_pdf(self, file_path: str) -> ParseResult:
         """解析 PDF 文档"""
         _validate_path(file_path)
+        return await asyncio.to_thread(self._parse_pdf_sync, file_path)
+
+    def _parse_pdf_sync(self, file_path: str) -> ParseResult:
         doc = fitz.open(file_path)
 
         pages = []
@@ -433,19 +440,20 @@ class FileParser:
                     self.last_pdf_page_image_cache_hit = True
                     return cached
 
-        doc = fitz.open(resolved)
+        def _render_pdf_page_sync() -> bytes:
+            doc = fitz.open(resolved)
+            try:
+                if page < 1 or page > len(doc):
+                    raise ValueError(f"页码超出范围: {page}")
+                pdf_page = doc.load_page(page - 1)
+                zoom = dpi / 72
+                matrix = fitz.Matrix(zoom, zoom)
+                pix = pdf_page.get_pixmap(matrix=matrix)
+                return pix.tobytes("png")
+            finally:
+                doc.close()
 
-        if page < 1 or page > len(doc):
-            doc.close()
-            raise ValueError(f"页码超出范围: {page}")
-
-        pdf_page = doc.load_page(page - 1)
-        zoom = dpi / 72
-        matrix = fitz.Matrix(zoom, zoom)
-        pix = pdf_page.get_pixmap(matrix=matrix)
-        img_data = pix.tobytes("png")
-
-        doc.close()
+        img_data = await asyncio.to_thread(_render_pdf_page_sync)
         if cache_limit > 0:
             with self._pdf_page_image_cache_lock:
                 self._pdf_page_image_cache[cache_key] = img_data
@@ -489,66 +497,70 @@ class FileParser:
                     )
                     return clone_blocks(blocks), page_width, page_height
 
-        doc = fitz.open(resolved)
-        try:
-            if page < 1 or page > len(doc):
-                raise ValueError(f"页码超出范围: {page}")
+        def _extract_text_blocks_sync():
+            doc = fitz.open(resolved)
+            try:
+                if page < 1 or page > len(doc):
+                    raise ValueError(f"页码超出范围: {page}")
 
-            pdf_page = doc.load_page(page - 1)
-            zoom = dpi / 72
-            page_width = max(1, int(round(pdf_page.rect.width * zoom)))
-            page_height = max(1, int(round(pdf_page.rect.height * zoom)))
-            raw = pdf_page.get_text("dict")
-            blocks: list[OCRTextBlock] = []
-            for block in raw.get("blocks", []):
-                if block.get("type") != 0:
-                    continue
-                for line in block.get("lines", []):
-                    spans = line.get("spans", [])
-                    text = "".join(str(span.get("text", "")) for span in spans).strip()
-                    if not text:
+                pdf_page = doc.load_page(page - 1)
+                zoom = dpi / 72
+                page_width = max(1, int(round(pdf_page.rect.width * zoom)))
+                page_height = max(1, int(round(pdf_page.rect.height * zoom)))
+                raw = pdf_page.get_text("dict")
+                blocks: list[OCRTextBlock] = []
+                for block in raw.get("blocks", []):
+                    if block.get("type") != 0:
                         continue
-                    bbox = line.get("bbox")
-                    if not bbox and spans:
-                        span_bboxes = [span["bbox"] for span in spans if "bbox" in span]
-                        if not span_bboxes:
+                    for line in block.get("lines", []):
+                        spans = line.get("spans", [])
+                        text = "".join(str(span.get("text", "")) for span in spans).strip()
+                        if not text:
                             continue
-                        bbox = (
-                            min(float(item[0]) for item in span_bboxes),
-                            min(float(item[1]) for item in span_bboxes),
-                            max(float(item[2]) for item in span_bboxes),
-                            max(float(item[3]) for item in span_bboxes),
+                        bbox = line.get("bbox")
+                        if not bbox and spans:
+                            span_bboxes = [span["bbox"] for span in spans if "bbox" in span]
+                            if not span_bboxes:
+                                continue
+                            bbox = (
+                                min(float(item[0]) for item in span_bboxes),
+                                min(float(item[1]) for item in span_bboxes),
+                                max(float(item[2]) for item in span_bboxes),
+                                max(float(item[3]) for item in span_bboxes),
+                            )
+                        if not bbox:
+                            continue
+                        x0, y0, x1, y1 = [float(value) * zoom for value in bbox]
+                        if x1 <= x0 or y1 <= y0:
+                            continue
+                        blocks.append(
+                            OCRTextBlock(
+                                text=text,
+                                polygon=[
+                                    [x0, y0],
+                                    [x1, y0],
+                                    [x1, y1],
+                                    [x0, y1],
+                                ],
+                                confidence=1.0,
+                            )
                         )
-                    if not bbox:
-                        continue
-                    x0, y0, x1, y1 = [float(value) * zoom for value in bbox]
-                    if x1 <= x0 or y1 <= y0:
-                        continue
-                    blocks.append(
-                        OCRTextBlock(
-                            text=text,
-                            polygon=[
-                                [x0, y0],
-                                [x1, y0],
-                                [x1, y1],
-                                [x0, y1],
-                            ],
-                            confidence=1.0,
-                        )
-                    )
-            if cache_limit > 0:
-                with self._pdf_page_text_blocks_cache_lock:
-                    self._pdf_page_text_blocks_cache[cache_key] = (
-                        clone_blocks(blocks),
-                        page_width,
-                        page_height,
-                    )
-                    self._pdf_page_text_blocks_cache.move_to_end(cache_key)
-                    while len(self._pdf_page_text_blocks_cache) > cache_limit:
-                        self._pdf_page_text_blocks_cache.popitem(last=False)
-            return blocks, page_width, page_height
-        finally:
-            doc.close()
+                return blocks, page_width, page_height
+            finally:
+                doc.close()
+
+        blocks, page_width, page_height = await asyncio.to_thread(_extract_text_blocks_sync)
+        if cache_limit > 0:
+            with self._pdf_page_text_blocks_cache_lock:
+                self._pdf_page_text_blocks_cache[cache_key] = (
+                    clone_blocks(blocks),
+                    page_width,
+                    page_height,
+                )
+                self._pdf_page_text_blocks_cache.move_to_end(cache_key)
+                while len(self._pdf_page_text_blocks_cache) > cache_limit:
+                    self._pdf_page_text_blocks_cache.popitem(last=False)
+        return blocks, page_width, page_height
 
     async def read_image(self, file_path: str) -> bytes:
         """读取图片文件"""

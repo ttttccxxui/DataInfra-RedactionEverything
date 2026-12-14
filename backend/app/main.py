@@ -592,6 +592,7 @@ async def services_health():
         "device",
         "gpu_only_mode",
         "cpu_fallback_risk",
+        "supports_concurrent_pages",
     ):
         if key in visual_chat_detail:
             visual_detail[key] = visual_chat_detail[key]
@@ -659,6 +660,7 @@ async def services_health():
         "disk": disk,
         "retention_days": int(settings.DATA_RETENTION_DAYS or 0),
         "backup": backup_info,
+        "vision_page_concurrency": int(settings.BATCH_RECOGNITION_PAGE_CONCURRENCY),
     }
 
 

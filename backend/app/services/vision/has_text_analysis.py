@@ -183,7 +183,12 @@ async def _narrow_amount_entities(entities: list[dict[str, str]], has_client: An
     entities.extend(split_entities)
 
 
-def _block_residual_ink(block_compact: str, consumed_values: list[str]) -> str | None:
+def _block_residual_ink(
+    block_compact: str,
+    consumed_values: list[str],
+    *,
+    include_unanchored: bool = True,
+) -> str | None:
     """The block's value-level residual ink, or None when the block is consumed.
 
     Replaces the old bare-containment identity (any(value in block or block in
@@ -234,7 +239,7 @@ def _block_residual_ink(block_compact: str, consumed_values: list[str]) -> str |
         return None
     if not anchored_lens:
         # No returned value anchored here — the block is wholly unexplained.
-        return leftover
+        return leftover if include_unanchored else None
     # A leftover run at least half as long as the shortest anchored value is
     # another value hiding in the block; a leftover made only of sub-value
     # fragments (field labels) is treated as already explained.
@@ -407,6 +412,55 @@ async def run_has_text_analysis(
             logger.info("HaS using default types: %s", chinese_types)
         _record_has_text_metric(stage_status, "has_text_type_count", len(chinese_types))
 
+        bridge_blocks = reconstruct_visual_line_blocks(candidate_blocks)
+        _record_has_text_metric(stage_status, "has_text_reconstructed_lines", len(bridge_blocks))
+        bridge_text = ""
+        if bridge_blocks:
+            bridge_payload = _build_has_text_payload(
+                bridge_blocks,
+                max_chars=min(settings.HAS_VISION_MAX_TEXT_CHARS, _BRIDGE_PAYLOAD_MAX_CHARS),
+                max_block_chars=settings.HAS_VISION_MAX_BLOCK_CHARS,
+            )
+            # Skip bridge pass if every reconstructed line is already verbatim in main payload
+            main_text_set = set(has_payload.texts)
+            if bridge_payload.content.strip() and any(
+                line not in main_text_set for line in bridge_payload.texts
+            ):
+                bridge_text = bridge_payload.content
+
+        async def _run_bridge_ner_pass() -> dict[str, list[str]]:
+            if not bridge_text:
+                return {}
+            cached_bridge = _get_cached_has_text_ner(has_client, bridge_text, chinese_types)
+            if cached_bridge is not None:
+                return cached_bridge
+            from app.core.gpu_inference_gate import shared_gpu_inference_slot
+
+            async with shared_gpu_inference_slot("OCR HaS Text bridge NER"):
+                cached_bridge = _get_cached_has_text_ner(has_client, bridge_text, chinese_types)
+                if cached_bridge is not None:
+                    return cached_bridge
+                model_start = time.perf_counter()
+                result = await asyncio.to_thread(has_client.ner, bridge_text, chinese_types)
+                _add_has_text_duration(
+                    stage_status,
+                    "has_text_model_ms",
+                    round((time.perf_counter() - model_start) * 1000),
+                )
+                return result if isinstance(result, dict) else {}
+
+        parallel_bridge = (
+            bool(bridge_text)
+            and bool(getattr(settings, "HAS_VISION_PARALLEL_BRIDGE_NER", False))
+            and int(getattr(settings, "HAS_NER_GLOBAL_MAX_INFLIGHT", 1)) > 1
+        )
+        bridge_task: asyncio.Task[dict[str, list[str]]] | None = None
+        if parallel_bridge:
+            bridge_task = asyncio.create_task(_run_bridge_ner_pass())
+            bridge_task.add_done_callback(
+                lambda t: t.exception() if not t.cancelled() else None
+            )
+
         ner_result = _get_cached_has_text_ner(has_client, text_content, chinese_types)
         if ner_result is not None:
             _record_has_text_metric(stage_status, "has_text_cache_status", "hit_before_slot")
@@ -477,6 +531,8 @@ async def run_has_text_analysis(
                     raise
 
         if not ner_result or not isinstance(ner_result, dict):
+            if bridge_task is not None and not bridge_task.done():
+                bridge_task.cancel()
             logger.info("HaS: no entities found by NER")
             _record_has_text_metric(stage_status, "has_text_entity_count", 0)
             _record_has_text_metric(
@@ -518,36 +574,10 @@ async def run_has_text_analysis(
                 for query_label in _item_query_labels(item):
                     chinese_to_id[query_label] = normalized_id
 
-        bridge_ner_result: dict[str, list[str]] = {}
-        bridge_blocks = reconstruct_visual_line_blocks(candidate_blocks)
-        _record_has_text_metric(stage_status, "has_text_reconstructed_lines", len(bridge_blocks))
-        if bridge_blocks:
-            bridge_payload = _build_has_text_payload(
-                bridge_blocks,
-                max_chars=min(settings.HAS_VISION_MAX_TEXT_CHARS, _BRIDGE_PAYLOAD_MAX_CHARS),
-                max_block_chars=settings.HAS_VISION_MAX_BLOCK_CHARS,
-            )
-            bridge_text = bridge_payload.content
-            if bridge_text.strip():
-                cached_bridge = _get_cached_has_text_ner(has_client, bridge_text, chinese_types)
-                if cached_bridge is not None:
-                    bridge_ner_result = cached_bridge
-                else:
-                    from app.core.gpu_inference_gate import shared_gpu_inference_slot
-
-                    async with shared_gpu_inference_slot("OCR HaS Text bridge NER"):
-                        cached_bridge = _get_cached_has_text_ner(has_client, bridge_text, chinese_types)
-                        if cached_bridge is not None:
-                            bridge_ner_result = cached_bridge
-                        else:
-                            model_start = time.perf_counter()
-                            result = await asyncio.to_thread(has_client.ner, bridge_text, chinese_types)
-                            _add_has_text_duration(
-                                stage_status,
-                                "has_text_model_ms",
-                                round((time.perf_counter() - model_start) * 1000),
-                            )
-                            bridge_ner_result = result if isinstance(result, dict) else {}
+        if bridge_task is not None:
+            bridge_ner_result = await bridge_task
+        else:
+            bridge_ner_result = await _run_bridge_ner_pass()
 
         entities = []
         min_len_by_type = _NER_MIN_LEN_BY_TYPE
@@ -581,12 +611,29 @@ async def run_has_text_analysis(
                 compact_value = _compact_text(value)
                 if compact_value and len(compact_value) >= value_min_len:
                     consumed_values.append(compact_value)
+        smart_residual_gate = bool(getattr(settings, "HAS_VISION_SMART_RESIDUAL_GATE", False))
+        if smart_residual_gate:
+            min_blocks = int(getattr(settings, "HAS_VISION_RESIDUAL_DILUTION_MIN_BLOCKS", 45) or 45)
+            min_chars = int(getattr(settings, "HAS_VISION_RESIDUAL_DILUTION_MIN_CHARS", 1100) or 1100)
+            min_types = int(getattr(settings, "HAS_VISION_RESIDUAL_DILUTION_MIN_TYPES", 16) or 16)
+            include_unanchored = (
+                len(has_payload.texts) >= min_blocks
+                or has_payload.emitted_chars >= min_chars
+                or len(chinese_types) >= min_types
+            )
+        else:
+            include_unanchored = True
+
         residual_blocks = []
         for block in candidate_blocks:
             block_compact = _compact_text(_block_search_text(block))
             if not block_compact:
                 continue
-            residual_ink = _block_residual_ink(block_compact, consumed_values)
+            residual_ink = _block_residual_ink(
+                block_compact,
+                consumed_values,
+                include_unanchored=include_unanchored,
+            )
             if residual_ink is None:
                 continue
             # Re-ask only the unexplained ink, not the whole block: the consumed

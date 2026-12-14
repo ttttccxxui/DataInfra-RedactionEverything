@@ -40,6 +40,7 @@ DEFAULT_MODEL_PATH = os.environ.get("MAC_VISUAL_MODEL_PATH", "yolov8s-worldv2.pt
 DEFAULT_DEVICE = os.environ.get("MAC_VISUAL_DEVICE", "mps").strip().lower() or "mps"
 DEFAULT_MAX_SIDE = int(os.environ.get("LOCATE_ANYTHING_MAX_IMAGE_SIDE", "1280"))
 DEFAULT_CONF = float(os.environ.get("MAC_VISUAL_DEFAULT_CONF", "0.18"))
+DEFAULT_USE_HALF = os.environ.get("MAC_VISUAL_HALF", "1").strip().lower() not in {"0", "false", "no", "off"}
 DEDUPE_IOU_THRESHOLD = 0.50
 DEDUPE_CONTAINMENT_THRESHOLD = 0.78
 
@@ -217,17 +218,31 @@ def _detect_red_seals(bgr: np.ndarray) -> list[dict[str, Any]]:
     merged = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
 
     contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    min_side = max(24.0, min(width, height) * 0.035)
-    max_side = min(width, height) * 0.45
+    min_dim = float(min(width, height))
+    min_side = max(24.0, min_dim * 0.035)
+    max_side = min_dim * 0.45
+    edge_margin = max(12, int(width * 0.025))
+    min_edge_w = max(8.0, min_dim * 0.010)
+    min_edge_h = max(20.0, min_dim * 0.024)
     boxes: list[dict[str, Any]] = []
 
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < min_side or h < min_side or w > max_side or h > max_side:
+        if w > max_side or h > max_side:
             continue
+        touches_lr_edge = x <= edge_margin or (x + w) >= (width - edge_margin)
         aspect = w / float(h)
-        if aspect < 0.45 or aspect > 2.2:
-            continue
+        if touches_lr_edge:
+            # Allow narrow binding-seal (骑缝章) slivers touching left/right page edges
+            if w < min_edge_w or h < min_edge_h:
+                continue
+            if aspect < 0.08 or aspect > 3.5:
+                continue
+        else:
+            if w < min_side or h < min_side:
+                continue
+            if aspect < 0.45 or aspect > 2.2:
+                continue
         # Verify red ink density inside bbox: official stamps have stroke ink (not empty, not solid red photo)
         roi_mask = mask[y : y + h, x : x + w]
         red_ratio = float(np.count_nonzero(roi_mask)) / float(max(1, w * h))
@@ -378,6 +393,7 @@ class MacVisualService:
         self._active_classes: tuple[str, ...] = ()
         self._txt_feats_cache: dict[tuple[str, ...], Any] = {}
         self._detect_count: int = 0
+        self._use_half: bool = False
 
     def configure(self, model_path: str, device: str) -> None:
         self.model_path = model_path
@@ -400,8 +416,10 @@ class MacVisualService:
         feats = self._txt_feats_cache[key]
         names_dict = {i: p for i, p in enumerate(prompts)}
 
-        model_dev = next(self.model.model.parameters()).device
-        self.model.model.txt_feats = feats.to(model_dev)
+        first_param = next(self.model.model.parameters())
+        model_dev = first_param.device
+        model_dtype = first_param.dtype
+        self.model.model.txt_feats = feats.to(device=model_dev, dtype=model_dtype)
         self.model.model.model[-1].nc = len(prompts)
         self.model.model.names = names_dict
 
@@ -410,11 +428,12 @@ class MacVisualService:
             pred_wrapper = predictor.model
             inner = getattr(pred_wrapper, "model", pred_wrapper)
             try:
-                inner_dev = next(inner.parameters()).device
+                inner_param = next(inner.parameters())
+                inner_dev, inner_dtype = inner_param.device, inner_param.dtype
             except StopIteration:
-                inner_dev = model_dev
+                inner_dev, inner_dtype = model_dev, model_dtype
             if hasattr(inner, "txt_feats"):
-                inner.txt_feats = feats.to(inner_dev)
+                inner.txt_feats = feats.to(device=inner_dev, dtype=inner_dtype)
             if hasattr(inner, "model") and hasattr(inner.model[-1], "nc"):
                 inner.model[-1].nc = len(prompts)
             pred_wrapper.names = names_dict
@@ -450,12 +469,14 @@ class MacVisualService:
         else:
             self.device = "mps" if mps_ok else ("cuda" if cuda_ok else "cpu")
 
+        self._use_half = bool(DEFAULT_USE_HALF and self.device in {"mps", "cuda"})
         resolved = Path(self.model_path)
         model_arg = str(resolved) if resolved.exists() else self.model_path
-        print(f"[MacVisual] loading YOLOWorld model={model_arg} device={self.device}", flush=True)
+        print(f"[MacVisual] loading YOLOWorld model={model_arg} device={self.device} half={self._use_half}", flush=True)
         self.model = YOLOWorld(model_arg)
-        # Pre-warm CLIP embeddings for common visual categories & initialize MPS predictor
+        # Pre-warm CLIP embeddings for common single & batched visual categories & initialize MPS predictor
         warmup_sets = [
+            ["red round stamp", "official seal", "rubber stamp", "handwritten signature", "handwriting signature"],
             ["red round stamp", "official seal", "rubber stamp"],
             ["handwritten signature", "handwriting signature"],
             ["human face", "portrait photo"],
@@ -464,10 +485,12 @@ class MacVisualService:
         ]
         for prompts in warmup_sets:
             self._set_classes_cached(prompts)
-        dummy = Image.new("RGB", (640, 640), color="white")
-        self.model.predict(source=dummy, conf=0.25, imgsz=640, device=self.device, verbose=False)
+        dummy_640 = Image.new("RGB", (640, 640), color="white")
+        dummy_1024 = Image.new("RGB", (1024, 1024), color="white")
+        self.model.predict(source=dummy_640, conf=0.25, imgsz=640, device=self.device, half=self._use_half, verbose=False)
+        self.model.predict(source=dummy_1024, conf=0.25, imgsz=1024, device=self.device, half=self._use_half, verbose=False)
         self.ready = True
-        print(f"[MacVisual] ready on device={self.device} (cached {len(self._txt_feats_cache)} prompt sets)", flush=True)
+        print(f"[MacVisual] ready on device={self.device} half={self._use_half} (cached {len(self._txt_feats_cache)} prompt sets)", flush=True)
 
     def _trim_cache(self) -> None:
         try:
@@ -525,6 +548,7 @@ class MacVisualService:
                 conf=eff_conf,
                 imgsz=self._bucket_imgsz(width, height),
                 device=self.device,
+                half=self._use_half,
                 verbose=False,
             )
             for pred in preds or []:
@@ -592,6 +616,7 @@ async def health() -> dict[str, Any]:
         "gpu_only_mode": runtime_mode == "gpu",
         "cpu_fallback_risk": False,
         "max_image_side": DEFAULT_MAX_SIDE,
+        "supports_concurrent_pages": True,
     }
 
 

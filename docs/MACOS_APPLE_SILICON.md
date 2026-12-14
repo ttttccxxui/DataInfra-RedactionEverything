@@ -6,11 +6,23 @@ This guide explains how to run the full 5-service stack natively on **macOS Appl
 
 | Service | Port | macOS 16GB Backend | Typical RSS |
 |---|---:|---|---:|
-| HaS Text NER | `8080` | Homebrew `llama-server` (Metal GPU `-ngl -1`) + `has_4.0_0.6B.gguf` | ~1.5–2.0 GB |
-| OCR | `8082` | Isolated `.venv-ocr`, `backend/scripts/mac_ocr_server.py` (Apple Vision Neural Engine / Metal GPU by default; set `MAC_OCR_BACKEND=paddle` to use PaddleOCR CPU) | ~0.15 GB (~1.5 GB w/ Paddle) |
-| Visual Features | `8090` | Isolated `.venv-vision`, `backend/scripts/mac_visual_server.py` (YOLOWorld MPS with cached CLIP embeddings + OpenCV QR/Red-Seal) | ~0.5–0.7 GB |
-| FastAPI Backend | `8000` | Isolated `.venv`, lightweight `backend/requirements-ci.txt` (includes `IOAccelerator` GPU memory telemetry on macOS) | ~0.2 GB |
-| Vite Frontend | `3000` | Native Node + Vite | ~0.15 GB |
+| HaS Text NER | `8080` | Homebrew `llama-server` (Metal GPU `-ngl -1 -np 4 -cb -fa on -ctk q8_0 -ctv q8_0`, P-core pinned) + auto-quantized `has_4.0_0.6B.Q8_0.gguf` | ~0.9–1.1 GB |
+| OCR | `8082` | Isolated `.venv-ocr`, `backend/scripts/mac_ocr_server.py` (Apple Vision Neural Engine via zero-copy Quartz ImageIO, `MAC_OCR_CONCURRENCY=2`; set `MAC_OCR_BACKEND=paddle` for PaddleOCR CPU) | ~0.12 GB (~1.5 GB w/ Paddle) |
+| Visual Features | `8090` | Isolated `.venv-vision`, `backend/scripts/mac_visual_server.py` (YOLOWorld MPS FP16 + cached CLIP embeddings + full-page OpenCV QR/Red-Seal & binding-seal detection) | ~0.45–0.6 GB |
+| FastAPI Backend | `8000` | Isolated `.venv`, lightweight `backend/requirements-ci.txt` (async thread-offloaded PyMuPDF + P-core parallel PDF redaction + `IOAccelerator` GPU telemetry) | ~0.2 GB |
+| Vite Frontend | `3000` | Native Node + Vite (auto-unlocks 4-page concurrent single-file pipeline when `/health/services` reports `supports_concurrent_pages: true`) | ~0.15 GB |
+
+## Apple Silicon Performance Benchmarks (M1 Pro 8-Core / 14-Core GPU / 16GB)
+
+Measured on a real 10-page scanned PDF (`1240×1753`, 9 text NER types + `official_seal` + `signature`, 100% cold caches):
+
+| Profile | 10-Page Wall-Clock | Effective Speed | 3-Service RSS | Notes |
+|---|---:|---:|---:|---|
+| PaddleOCR CPU + serial F16 | ~450–850s | 45–85 s/page | ~3.94 GB | Initial Mac bring-up |
+| Apple Vision + serial F16 (`B=1`) | 40.78s | 4.08 s/page | ~2.38 GB | Single-page serial, 14 visual calls/page |
+| **Apple Silicon Turbo (`Q8_0`, `B=4`, full residual)** | **15.94s** | **1.59 s/page** | **~1.64 GB** | **Default: 0 recall loss, 2.56× faster** |
+| Apple Silicon Ultra (`HAS_VISION_SMART_RESIDUAL_GATE=true`) | **9.12s** | **0.91 s/page** | ~1.59–1.99 GB | Opt-in fast mode (skips unanchored residual pass on short pages) |
+| Parallel 6-P-Core Scanned PDF Redaction (10 pages, 80 boxes) | **0.82s** | 0.08 s/page | — | Multi-core PyMuPDF rasterize + mosaic |
 
 > On 32GB+ Apple Silicon Macs, you may optionally run `LocateAnything-3B` with `LOCATE_ANYTHING_DEVICE=mps` via `backend/scripts/locate_anything_server.py`. On 16GB Macs, use `mac_visual_server.py` (default in `scripts/dev-mac.mjs`) to avoid heavy swap thrashing.
 

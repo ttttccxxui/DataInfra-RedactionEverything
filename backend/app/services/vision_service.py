@@ -5,10 +5,12 @@ feature grounding.
 """
 import asyncio
 import base64
+import concurrent.futures
 import hashlib
 import inspect
 import io
 import logging
+import os
 import re
 import time
 import uuid
@@ -1769,16 +1771,19 @@ class VisionService:
         strength: int,
         fill_color: str,
     ) -> str:
-        image = Image.open(file_path).convert("RGB")
-        width, height = image.size
+        def _run() -> str:
+            image = Image.open(file_path).convert("RGB")
+            width, height = image.size
 
-        for bbox in bounding_boxes:
-            if not bbox.selected:
-                continue
-            self._apply_box_effect(image, bbox, width, height, image_method, strength, fill_color)
+            for bbox in bounding_boxes:
+                if not bbox.selected:
+                    continue
+                self._apply_box_effect(image, bbox, width, height, image_method, strength, fill_color)
 
-        image.save(output_path)
-        return output_path
+            image.save(output_path)
+            return output_path
+
+        return await asyncio.to_thread(_run)
 
     async def _redact_pdf(
         self,
@@ -1789,39 +1794,60 @@ class VisionService:
         strength: int,
         fill_color: str,
     ) -> str:
-        import fitz
+        def _run() -> str:
+            import fitz
 
-        doc = fitz.open(file_path)
-        try:
+            boxes_by_page: dict[int, list[BoundingBox]] = {}
+            for b in bounding_boxes:
+                if b.selected:
+                    boxes_by_page.setdefault(int(b.page or 1), []).append(b)
+
+            doc = fitz.open(file_path)
+            try:
+                page_count = len(doc)
+            finally:
+                doc.close()
+
+            mat = fitz.Matrix(_PDF_REDACTION_RENDER_SCALE, _PDF_REDACTION_RENDER_SCALE)
+            jpeg_quality = int(settings.REDACTION_PDF_JPEG_QUALITY)
+
+            def _render_and_redact_page(page_index: int) -> tuple[float, float, bytes]:
+                page_no = page_index + 1
+                page_boxes = boxes_by_page.get(page_no, [])
+                local_doc = fitz.open(file_path)
+                try:
+                    page = local_doc[page_index]
+                    rect_w, rect_h = float(page.rect.width), float(page.rect.height)
+                    pix = page.get_pixmap(matrix=mat, alpha=False)
+                finally:
+                    local_doc.close()
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                for bbox in page_boxes:
+                    self._apply_box_effect(img, bbox, pix.width, pix.height, image_method, strength, fill_color)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=jpeg_quality)
+                return rect_w, rect_h, buf.getvalue()
+
+            max_workers = max(1, min(page_count, max(1, (os.cpu_count() or 4) - 2), 8))
+            if page_count > 1 and max_workers > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    rendered_pages = list(executor.map(_render_and_redact_page, range(page_count)))
+            else:
+                rendered_pages = [_render_and_redact_page(i) for i in range(page_count)]
+
             new_doc = fitz.open()
             try:
-                mat = fitz.Matrix(_PDF_REDACTION_RENDER_SCALE, _PDF_REDACTION_RENDER_SCALE)
-
-                for page_index in range(len(doc)):
-                    page = doc[page_index]
-                    page_no = page_index + 1
-                    page_boxes = [b for b in bounding_boxes if b.selected and (b.page or 1) == page_no]
-                    pix = page.get_pixmap(matrix=mat, alpha=False)
-                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                    for bbox in page_boxes:
-                        self._apply_box_effect(img, bbox, pix.width, pix.height, image_method, strength, fill_color)
-                    buf = io.BytesIO()
-                    # Scanned PDFs are redacted by rasterizing each page and applying
-                    # the selected explicit masking effect to each selected region.
-                    # Embedding those page rasters as PNGs bloats delivery PDFs badly;
-                    # high-quality JPEG keeps exported packages practical for real scans.
-                    img.save(buf, format="JPEG", quality=settings.REDACTION_PDF_JPEG_QUALITY, optimize=True)
-                    buf.seek(0)
-                    new_page = new_doc.new_page(width=page.rect.width, height=page.rect.height)
-                    new_page.insert_image(new_page.rect, stream=buf.read())
-
-                new_doc.save(output_path, garbage=4, deflate=True, clean=True)
+                for rect_w, rect_h, jpeg_bytes in rendered_pages:
+                    new_page = new_doc.new_page(width=rect_w, height=rect_h)
+                    new_page.insert_image(new_page.rect, stream=jpeg_bytes)
+                # Streams are already JPEG-compressed; skip redundant zlib deflate over JPEG bytes.
+                new_doc.save(output_path, garbage=3, deflate=False)
             finally:
                 new_doc.close()
-        finally:
-            doc.close()
 
-        return output_path
+            return output_path
+
+        return await asyncio.to_thread(_run)
 
     async def preview_redaction(
         self,
@@ -1838,26 +1864,27 @@ class VisionService:
         else:
             image_data = await self.file_parser.get_pdf_page_image(file_path, page)
 
-        image = Image.open(io.BytesIO(image_data)).convert("RGB")
-        width, height = image.size
+        def _render_preview() -> bytes:
+            image = Image.open(io.BytesIO(image_data)).convert("RGB")
+            width, height = image.size
 
-        page_boxes = [b for b in bounding_boxes if b.page == page and b.selected]
+            page_boxes = [b for b in bounding_boxes if b.page == page and b.selected]
 
-        for bbox in page_boxes:
-            self._apply_box_effect(
-                image,
-                bbox,
-                width,
-                height,
-                image_method,
-                max(1, min(_REDACTION_STRENGTH_MAX, strength)),
-                fill_color,
-            )
+            for bbox in page_boxes:
+                self._apply_box_effect(
+                    image,
+                    bbox,
+                    width,
+                    height,
+                    image_method,
+                    max(1, min(_REDACTION_STRENGTH_MAX, strength)),
+                    fill_color,
+                )
 
-        output = io.BytesIO()
-        image.save(output, format="PNG")
-        output.seek(0)
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+            return output.getvalue()
 
-        return output.getvalue()
+        return await asyncio.to_thread(_render_preview)
 
 

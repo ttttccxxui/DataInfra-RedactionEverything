@@ -71,12 +71,23 @@ const env = {
   VISUAL_FEATURES_BASE_URL: fileEnv.VISUAL_FEATURES_BASE_URL || 'http://127.0.0.1:8090',
   VISUAL_FEATURES_MODEL_NAME: fileEnv.VISUAL_FEATURES_MODEL_NAME || 'YOLOWorld-MPS-Visual',
   JOB_CONCURRENCY: fileEnv.JOB_CONCURRENCY || '2',
-  BATCH_RECOGNITION_PAGE_CONCURRENCY: fileEnv.BATCH_RECOGNITION_PAGE_CONCURRENCY || '1',
-  HAS_NER_MAX_PARALLEL_REQUESTS: fileEnv.HAS_NER_MAX_PARALLEL_REQUESTS || '1',
-  VISUAL_FEATURES_CONCURRENCY: fileEnv.VISUAL_FEATURES_CONCURRENCY || '1',
+  BATCH_RECOGNITION_PAGE_CONCURRENCY: fileEnv.BATCH_RECOGNITION_PAGE_CONCURRENCY || '4',
+  HAS_NER_MAX_PARALLEL_REQUESTS: fileEnv.HAS_NER_MAX_PARALLEL_REQUESTS || '4',
+  HAS_NER_GLOBAL_MAX_INFLIGHT: fileEnv.HAS_NER_GLOBAL_MAX_INFLIGHT || '4',
+  VISUAL_FEATURES_CONCURRENCY: fileEnv.VISUAL_FEATURES_CONCURRENCY || '2',
+  VISUAL_DETECT_BATCH_CATEGORIES: fileEnv.VISUAL_DETECT_BATCH_CATEGORIES || 'true',
+  VISUAL_EDGE_SEAL_REFINE: fileEnv.VISUAL_EDGE_SEAL_REFINE || 'false',
+  VISUAL_TILE_RETRY: fileEnv.VISUAL_TILE_RETRY || 'true',
+  VISUAL_TILE_RETRY_EXCLUDE_SLUGS: fileEnv.VISUAL_TILE_RETRY_EXCLUDE_SLUGS ?? 'official_seal',
+  HAS_VISION_SMART_RESIDUAL_GATE: fileEnv.HAS_VISION_SMART_RESIDUAL_GATE || 'false',
+  HAS_VISION_PARALLEL_BRIDGE_NER: fileEnv.HAS_VISION_PARALLEL_BRIDGE_NER || 'true',
   VISION_DUAL_PIPELINE_PARALLEL: fileEnv.VISION_DUAL_PIPELINE_PARALLEL || 'true',
   SERIALIZE_SHARED_GPU_MODELS: fileEnv.SERIALIZE_SHARED_GPU_MODELS || 'true',
   MAC_OCR_BACKEND: fileEnv.MAC_OCR_BACKEND || 'apple_vision',
+  MAC_OCR_CONCURRENCY: fileEnv.MAC_OCR_CONCURRENCY || '2',
+  MAC_VISUAL_HALF: fileEnv.MAC_VISUAL_HALF || '1',
+  HAS_LLAMA_PARALLEL_SLOTS: fileEnv.HAS_LLAMA_PARALLEL_SLOTS || '4',
+  HAS_MAC_QUANTIZE: fileEnv.HAS_MAC_QUANTIZE || 'Q8_0',
 };
 
 const backendPython = path.resolve(repoRoot, env.MAC_BACKEND_VENV || '.venv', 'bin', 'python');
@@ -92,15 +103,59 @@ function resolveBackendPath(rawPath, fallbackRelative) {
   return path.resolve(repoRoot, value);
 }
 
-function findLlamaServer() {
-  if (env.LLAMA_SERVER_BIN && existsSync(env.LLAMA_SERVER_BIN)) return env.LLAMA_SERVER_BIN;
-  for (const candidate of ['/opt/homebrew/bin/llama-server', '/usr/local/bin/llama-server']) {
+function findLlamaBin(binaryName) {
+  for (const candidate of [`/opt/homebrew/bin/${binaryName}`, `/usr/local/bin/${binaryName}`]) {
     if (existsSync(candidate)) return candidate;
   }
-  const which = spawnSync('which', ['llama-server'], { encoding: 'utf8' });
+  const which = spawnSync('which', [binaryName], { encoding: 'utf8' });
   const resolved = (which.stdout || '').trim();
+  return resolved || '';
+}
+
+function findLlamaServer() {
+  if (env.LLAMA_SERVER_BIN && existsSync(env.LLAMA_SERVER_BIN)) return env.LLAMA_SERVER_BIN;
+  const resolved = findLlamaBin('llama-server');
   if (resolved) return resolved;
   throw new Error('llama-server not found. Install with: brew install llama.cpp');
+}
+
+function detectPerformanceCores() {
+  const res = spawnSync('sysctl', ['-n', 'hw.perflevel0.physicalcpu'], { encoding: 'utf8' });
+  const parsed = Number.parseInt((res.stdout || '').trim(), 10);
+  if (Number.isFinite(parsed) && parsed >= 2 && parsed <= 32) return parsed;
+  const fallback = spawnSync('sysctl', ['-n', 'hw.ncpu'], { encoding: 'utf8' });
+  const total = Number.parseInt((fallback.stdout || '').trim(), 10);
+  return Number.isFinite(total) && total >= 2 ? Math.max(2, total - 2) : 6;
+}
+
+function resolveQuantizedHasModel(sourceModel) {
+  const targetQuant = String(env.HAS_MAC_QUANTIZE || '').trim().toUpperCase();
+  if (!targetQuant || ['OFF', 'NONE', '0', 'FALSE', 'F16', 'BF16'].includes(targetQuant)) {
+    return sourceModel;
+  }
+  const baseName = path.basename(sourceModel).toLowerCase();
+  // Skip if user already pointed HAS_MODEL_PATH at a quantized GGUF
+  if (/(?:^|[._-])(q[2-8]_[01k]|iq[1-4])/i.test(baseName)) {
+    return sourceModel;
+  }
+  const quantPath = sourceModel.replace(/\.gguf$/i, `.${targetQuant}.gguf`);
+  if (existsSync(quantPath)) {
+    console.log(`[dev-mac] using quantized HaS model: ${path.basename(quantPath)}`);
+    return quantPath;
+  }
+  const quantBin = findLlamaBin('llama-quantize');
+  if (!quantBin) {
+    console.warn(`[dev-mac] llama-quantize not found; using original ${path.basename(sourceModel)}`);
+    return sourceModel;
+  }
+  console.log(`[dev-mac] auto-quantizing ${path.basename(sourceModel)} -> ${path.basename(quantPath)} (${targetQuant}) ...`);
+  const res = spawnSync(quantBin, [sourceModel, quantPath, targetQuant], { stdio: 'pipe', encoding: 'utf8' });
+  if (res.status === 0 && existsSync(quantPath)) {
+    console.log(`[dev-mac] quantization complete: ${path.basename(quantPath)}`);
+    return quantPath;
+  }
+  console.warn(`[dev-mac] llama-quantize failed (code=${res.status}); falling back to ${path.basename(sourceModel)}`);
+  return sourceModel;
 }
 
 const children = [];
@@ -223,16 +278,27 @@ async function main() {
   const { hasModel } = checkPrereqs();
   const llamaBin = findLlamaServer();
 
-  // 1. HaS Text NER (8080, Metal GPU)
+  // 1. HaS Text NER (8080, Metal GPU with 4-slot continuous batching & P-core pinning)
   await ensurePortFree(8080, 'has-llama-server');
+  const activeHasModel = resolveQuantizedHasModel(hasModel);
+  const pCores = Number.parseInt(env.HAS_LLAMA_THREADS || '', 10) || detectPerformanceCores();
+  const parallelSlots = Math.max(1, Math.min(8, Number.parseInt(env.HAS_LLAMA_PARALLEL_SLOTS || '4', 10) || 4));
+  const kvType = String(env.HAS_LLAMA_KV_CACHE_TYPE || 'q8_0').trim() || 'q8_0';
   const hasChild = spawnLogged('has-llama-server', llamaBin, [
-    '-m', hasModel,
+    '-m', activeHasModel,
     '--host', '127.0.0.1',
     '--port', '8080',
     '-ngl', String(env.HAS_TEXT_N_GPU_LAYERS || '-1'),
     '-c', String(env.HAS_LLAMA_CTX_SIZE || '8192'),
+    '-np', String(parallelSlots),
+    '-cb',
+    '-fa', 'on',
+    '-ctk', kvType,
+    '-ctv', kvType,
+    '-t', String(pCores),
+    '-tb', String(pCores),
     '--alias', env.HAS_TEXT_MODEL_NAME || 'HaS_Text_0209_0.6B',
-    '--chat-template-kwargs', '{"enable_thinking":false}',
+    '--reasoning', 'off',
   ]);
   await waitJson('http://127.0.0.1:8080/v1/models', (b) => Array.isArray(b.data), 'has-llama-server', 180000, hasChild);
 

@@ -71,6 +71,7 @@ def _normalize_http_health_payload(
         "cpu_fallback_risk",
         "structure_ready",
         "weights",
+        "supports_concurrent_pages",
     ):
         if key in data:
             detail[key] = data[key]

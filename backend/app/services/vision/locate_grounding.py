@@ -91,6 +91,33 @@ _HANDWRITING_GROUNDING_QUERIES = (
     "handwritten name",
 )
 
+# Loop-aware shared httpx.AsyncClient pool so repeated /detect & /chat calls
+# reuse keep-alive loopback connections instead of opening/closing sockets per tile.
+_SHARED_HTTP_CLIENTS: dict[int, httpx.AsyncClient] = {}
+
+
+def _get_shared_http_client() -> httpx.AsyncClient:
+    loop_id = id(asyncio.get_running_loop())
+    client = _SHARED_HTTP_CLIENTS.get(loop_id)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            trust_env=False,
+        )
+        _SHARED_HTTP_CLIENTS[loop_id] = client
+    return client
+
+
+def _tile_retry_excluded_slugs() -> set[str]:
+    raw = str(getattr(settings, "VISUAL_TILE_RETRY_EXCLUDE_SLUGS", "") or "").strip()
+    if not raw:
+        return set()
+    return {
+        normalize_visual_slug(part)
+        for part in raw.split(",")
+        if part.strip()
+    }
+
 
 @dataclass
 class LocateGroundingTimings:
@@ -208,7 +235,10 @@ class LocateAnythingGroundingService:
         # only the wall-clock overlaps. Gated on the same VISUAL_TILE_RETRY
         # flag as the consumer (kill switch works in both places).
         tile_retry_enabled = bool(getattr(settings, "VISUAL_TILE_RETRY", True))
-        _retriable = _TILE_RETRY_MARGIN_SLUGS | _TILE_RETRY_BOTTOM_SLUGS | _TILE_RETRY_GRID_SLUGS
+        excluded_tile_slugs = _tile_retry_excluded_slugs()
+        _retriable = (
+            _TILE_RETRY_MARGIN_SLUGS | _TILE_RETRY_BOTTOM_SLUGS | _TILE_RETRY_GRID_SLUGS
+        ) - excluded_tile_slugs
         spec_tile_tasks: dict[str, asyncio.Task] = {}
 
         async def _detect_one(tag: str, rtype: str) -> list[dict[str, Any]]:
@@ -595,7 +625,7 @@ class LocateAnythingGroundingService:
         retry_slugs = [
             slug
             for slug in (model_slugs or [])
-            if slug in _TILE_RETRY_MARGIN_SLUGS | _TILE_RETRY_BOTTOM_SLUGS | _TILE_RETRY_GRID_SLUGS
+            if slug in _retriable
         ]
         if retry_slugs and not tile_retry_enabled:
             # Kill switch: the flag gates BOTH the speculative fire above and
@@ -861,9 +891,13 @@ class LocateAnythingGroundingService:
             "conf": settings.VISUAL_FEATURES_CONF,
             "categories": [str(slug) for slug in slugs],
         }
-        async with httpx.AsyncClient(timeout=settings.VISUAL_FEATURES_TIMEOUT, trust_env=False) as client:
-            response = await client.post(f"{base_url.rstrip('/')}/detect", json=body)
-            response.raise_for_status()
+        client = _get_shared_http_client()
+        response = await client.post(
+            f"{base_url.rstrip('/')}/detect",
+            json=body,
+            timeout=settings.VISUAL_FEATURES_TIMEOUT,
+        )
+        response.raise_for_status()
         boxes: list[BoundingBox] = []
         for raw in response.json().get("boxes") or []:
             slug = normalize_visual_slug(str(raw.get("category", "")))
@@ -915,9 +949,13 @@ class LocateAnythingGroundingService:
             "conf": settings.VISUAL_FEATURES_CONF,
             "categories": [query],
         }
-        async with httpx.AsyncClient(timeout=settings.VISUAL_FEATURES_TIMEOUT, trust_env=False) as client:
-            response = await client.post(f"{base_url.rstrip('/')}/detect", json=body)
-            response.raise_for_status()
+        client = _get_shared_http_client()
+        response = await client.post(
+            f"{base_url.rstrip('/')}/detect",
+            json=body,
+            timeout=settings.VISUAL_FEATURES_TIMEOUT,
+        )
+        response.raise_for_status()
         boxes: list[BoundingBox] = []
         for raw in response.json().get("boxes") or []:
             try:
@@ -1114,10 +1152,14 @@ class LocateAnythingGroundingService:
         }
         url = _json_endpoint(model_config_service.get_visual_features_base_url(), "chat/completions")
         try:
-            async with httpx.AsyncClient(timeout=settings.VISUAL_FEATURES_TIMEOUT, trust_env=False) as client:
-                response = await client.post(url, json=payload)
-                response.raise_for_status()
-                content = str(response.json().get("choices", [{}])[0].get("message", {}).get("content", ""))
+            client = _get_shared_http_client()
+            response = await client.post(
+                url,
+                json=payload,
+                timeout=settings.VISUAL_FEATURES_TIMEOUT,
+            )
+            response.raise_for_status()
+            content = str(response.json().get("choices", [{}])[0].get("message", {}).get("content", ""))
         except Exception:
             logger.warning("Seal fragment confirm failed", exc_info=True)
             return False
@@ -1433,10 +1475,14 @@ class LocateAnythingGroundingService:
             body["categories"] = categories
 
         async def request() -> httpx.Response:
-            async with httpx.AsyncClient(timeout=settings.VISUAL_FEATURES_TIMEOUT, trust_env=False) as client:
-                response = await client.post(url, json=body)
-                response.raise_for_status()
-                return response
+            client = _get_shared_http_client()
+            response = await client.post(
+                url,
+                json=body,
+                timeout=settings.VISUAL_FEATURES_TIMEOUT,
+            )
+            response.raise_for_status()
+            return response
 
         response = await retry_async(
             request,
@@ -1483,10 +1529,15 @@ class LocateAnythingGroundingService:
         request_timeout = float(timeout if timeout is not None else settings.VISUAL_FEATURES_TIMEOUT)
 
         async def request() -> httpx.Response:
-            async with httpx.AsyncClient(timeout=request_timeout, trust_env=False) as client:
-                response = await client.post(url, headers=headers, json=payload)
-                response.raise_for_status()
-                return response
+            client = _get_shared_http_client()
+            response = await client.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=request_timeout,
+            )
+            response.raise_for_status()
+            return response
 
         response = await retry_async(
             request,

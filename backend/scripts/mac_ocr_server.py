@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
 MODEL_NAME = os.environ.get("MAC_OCR_MODEL_NAME", "Apple Vision (VNRecognizeTextRequest)")
@@ -39,9 +39,17 @@ USE_LANGUAGE_CORRECTION = os.environ.get("MAC_OCR_LANG_CORRECTION", "1").strip()
     "off",
 }
 DEFAULT_CONFIDENCE = 0.9
+OCR_CONCURRENCY = max(1, min(4, int(os.environ.get("MAC_OCR_CONCURRENCY", "2"))))
 
 _ready = False
-_infer_lock = asyncio.Lock()
+_infer_sem: asyncio.Semaphore | None = None
+
+
+def _get_infer_sem() -> asyncio.Semaphore:
+    global _infer_sem
+    if _infer_sem is None:
+        _infer_sem = asyncio.Semaphore(OCR_CONCURRENCY)
+    return _infer_sem
 
 app = FastAPI(title="Apple Vision OCR Service", version="1.0.0")
 app.add_middleware(
@@ -105,43 +113,71 @@ def vision_rect_to_top_left(origin_x: float, origin_y: float, width: float, heig
     return x1, y1, max(0.0, x2 - x1), max(0.0, y2 - y1)
 
 
-def _decode_and_prepare(image_b64: str) -> bytes:
+def _decode_base64_bytes(image_b64: str) -> bytes:
+    """Decode raw image bytes directly without PIL PNG re-encoding.
+
+    Apple's ImageIO/Quartz framework natively decodes PNG/JPEG/HEIC/TIFF/BMP
+    and applies EXIF orientation or hardware-accelerated downscaling in <1ms,
+    avoiding the ~80ms PIL decode + zlib PNG re-encode round-trip per page.
+    """
     raw = str(image_b64 or "").strip()
     if raw.lower().startswith("data:") and "," in raw:
         raw = raw.split(",", 1)[1]
+    if not raw:
+        raise HTTPException(status_code=400, detail="Invalid base64 image")
     try:
         image_bytes = base64.b64decode(raw, validate=False)
-        image = ImageOps.exif_transpose(Image.open(BytesIO(image_bytes)).convert("RGB"))
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid base64 image") from exc
-
-    width, height = image.size
-    longest = max(width, height)
-    if MAX_SIDE > 0 and longest > MAX_SIDE:
-        scale = MAX_SIDE / longest
-        image = image.resize(
-            (max(1, round(width * scale)), max(1, round(height * scale))),
-            Image.Resampling.LANCZOS,
-        )
-    buf = BytesIO()
-    image.save(buf, format="PNG")
-    return buf.getvalue()
+    if len(image_bytes) < 16:
+        raise HTTPException(status_code=400, detail="Invalid base64 image")
+    return image_bytes
 
 
-def _extract_vision_boxes(png_bytes: bytes) -> list[OCRBox]:
-    import objc
+def _decode_and_prepare(image_b64: str) -> bytes:
+    """Backward-compatible helper returning validated raw image bytes."""
+    return _decode_base64_bytes(image_b64)
+
+
+def _cgimage_from_bytes(image_bytes: bytes) -> tuple[Any, int]:
+    """Create a Quartz CGImage and EXIF orientation directly from encoded bytes."""
     import Quartz
+    from Foundation import NSData
+
+    ns_data = NSData.dataWithBytes_length_(image_bytes, len(image_bytes))
+    img_source = Quartz.CGImageSourceCreateWithData(ns_data, None)
+    if img_source is None or Quartz.CGImageSourceGetCount(img_source) < 1:
+        raise ValueError("Invalid image bytes")
+
+    props = Quartz.CGImageSourceCopyPropertiesAtIndex(img_source, 0, None) or {}
+    width = int(props.get(Quartz.kCGImagePropertyPixelWidth, 0) or 0)
+    height = int(props.get(Quartz.kCGImagePropertyPixelHeight, 0) or 0)
+    orientation = int(props.get(Quartz.kCGImagePropertyOrientation, 1) or 1)
+    longest = max(width, height)
+
+    if MAX_SIDE > 0 and longest > MAX_SIDE:
+        thumb_opts = {
+            Quartz.kCGImageSourceCreateThumbnailFromImageAlways: True,
+            Quartz.kCGImageSourceThumbnailMaxPixelSize: MAX_SIDE,
+            Quartz.kCGImageSourceCreateThumbnailWithTransform: True,
+        }
+        cg_image = Quartz.CGImageSourceCreateThumbnailAtIndex(img_source, 0, thumb_opts)
+        if cg_image is not None:
+            return cg_image, 1
+
+    cg_image = Quartz.CGImageSourceCreateImageAtIndex(img_source, 0, None)
+    if cg_image is None:
+        raise ValueError("Failed to decode CGImage from image bytes")
+    return cg_image, orientation
+
+
+def _extract_vision_boxes(image_bytes: bytes) -> list[OCRBox]:
+    import objc
     import Vision
-    from Foundation import NSData, NSRange
+    from Foundation import NSRange
 
     with objc.autorelease_pool():
-        ns_data = NSData.dataWithBytes_length_(png_bytes, len(png_bytes))
-        img_source = Quartz.CGImageSourceCreateWithData(ns_data, None)
-        if img_source is None:
-            raise RuntimeError("Failed to create CGImageSource from image bytes")
-        cg_image = Quartz.CGImageSourceCreateImageAtIndex(img_source, 0, None)
-        if cg_image is None:
-            raise RuntimeError("Failed to decode CGImage from image bytes")
+        cg_image, orientation = _cgimage_from_bytes(image_bytes)
 
         request = Vision.VNRecognizeTextRequest.alloc().init()
         request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
@@ -149,7 +185,9 @@ def _extract_vision_boxes(png_bytes: bytes) -> list[OCRBox]:
             request.setRecognitionLanguages_(RECOGNITION_LANGUAGES)
         request.setUsesLanguageCorrection_(USE_LANGUAGE_CORRECTION)
 
-        handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg_image, None)
+        handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_orientation_options_(
+            cg_image, orientation, None
+        )
         ok, err = handler.performRequests_error_([request], None)
         if not ok:
             raise RuntimeError(f"Apple Vision OCR failed: {err}")
@@ -272,9 +310,12 @@ async def ocr_extract(request: OCRRequest) -> OCRResponse:
         raise HTTPException(status_code=503, detail="PaddleOCR-VL is disabled; use /structure")
 
     start = time.perf_counter()
-    png_bytes = _decode_and_prepare(request.image)
-    async with _infer_lock:
-        boxes = await asyncio.to_thread(_extract_vision_boxes, png_bytes)
+    raw_bytes = _decode_base64_bytes(request.image)
+    async with _get_infer_sem():
+        try:
+            boxes = await asyncio.to_thread(_extract_vision_boxes, raw_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     elapsed = time.perf_counter() - start
     print(f"[MacOCR] OCR {len(boxes)} boxes in {elapsed:.2f}s", flush=True)
     return OCRResponse(boxes=boxes, model=MODEL_NAME, elapsed=elapsed)
@@ -284,9 +325,12 @@ async def ocr_extract(request: OCRRequest) -> OCRResponse:
 async def char_extract(request: StructureRequest) -> dict[str, Any]:
     if not _ready:
         raise HTTPException(status_code=503, detail="OCR service is not ready")
-    png_bytes = _decode_and_prepare(request.image)
-    async with _infer_lock:
-        boxes = await asyncio.to_thread(_extract_vision_boxes, png_bytes)
+    raw_bytes = _decode_base64_bytes(request.image)
+    async with _get_infer_sem():
+        try:
+            boxes = await asyncio.to_thread(_extract_vision_boxes, raw_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     chars: list[dict[str, Any]] = []
     for box in boxes:
         chars.extend(box.chars)
@@ -298,9 +342,12 @@ async def structure_extract(request: StructureRequest) -> OCRResponse:
     if not _ready:
         raise HTTPException(status_code=503, detail="OCR service is not ready")
     start = time.perf_counter()
-    png_bytes = _decode_and_prepare(request.image)
-    async with _infer_lock:
-        boxes = await asyncio.to_thread(_extract_vision_boxes, png_bytes)
+    raw_bytes = _decode_base64_bytes(request.image)
+    async with _get_infer_sem():
+        try:
+            boxes = await asyncio.to_thread(_extract_vision_boxes, raw_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     elapsed = time.perf_counter() - start
     print(f"[MacOCR] Structure {len(boxes)} boxes in {elapsed:.2f}s", flush=True)
     return OCRResponse(boxes=boxes, model=MODEL_NAME, elapsed=elapsed)
