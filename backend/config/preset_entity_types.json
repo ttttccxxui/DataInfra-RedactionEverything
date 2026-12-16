@@ -367,7 +367,7 @@
     "tag_template": "<金额[{index}]>",
     "data_domain": "account_transaction",
     "coref_enabled": true,
-    "default_enabled": false,
+    "default_enabled": true,
     "linkage_groups": [
       "account_like"
     ],
@@ -630,7 +630,7 @@
     "tag_template": "<统一社会信用代码[{index}]>",
     "data_domain": "organization_subject",
     "coref_enabled": true,
-    "default_enabled": false,
+    "default_enabled": true,
     "linkage_groups": [
       "identifier_like",
       "organization_like"

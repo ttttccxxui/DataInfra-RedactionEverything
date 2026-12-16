@@ -33,6 +33,7 @@ from app.services.vision.ocr_cache import (
     _has_text_ner_inflight_key,
     _record_has_text_metric,
 )
+from app.services.vision.ocr_credit_code import normalize_credit_code_candidate
 from app.services.vision.ocr_entity_match import _is_isolated_token_occurrence
 from app.services.vision.ocr_table_semantics import _block_search_text
 from app.services.vision.ocr_tuning import (
@@ -696,6 +697,12 @@ async def run_has_text_analysis(
                     text = _compact_text(text)
                 if not text:
                     continue
+                if normalized_type == "CREDIT_CODE":
+                    credit_code = normalize_credit_code_candidate(text)
+                    if not credit_code:
+                        logger.info("HaS dropped non-credit-code value from CREDIT_CODE: %r", entity_text)
+                        continue
+                    text = credit_code
                 if len(text) < min_len:
                     # Below-min-length values (e.g. 性别 男) are kept: the
                     # matcher attaches them only by block equality or isolated

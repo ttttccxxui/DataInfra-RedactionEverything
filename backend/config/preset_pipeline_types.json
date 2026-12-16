@@ -320,7 +320,7 @@
       "order": 140,
       "data_domain": "account_transaction",
       "coref_enabled": true,
-      "default_enabled": false,
+      "default_enabled": true,
       "linkage_groups": [
         "account_like"
       ],
@@ -554,7 +554,7 @@
       "order": 187,
       "data_domain": "organization_subject",
       "coref_enabled": true,
-      "default_enabled": false,
+      "default_enabled": true,
       "linkage_groups": [
         "identifier_like",
         "organization_like"
