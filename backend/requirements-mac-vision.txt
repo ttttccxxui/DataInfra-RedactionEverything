@@ -1,5 +1,6 @@
 # macOS Apple Silicon (16GB) isolated visual features sidecar dependencies (.venv-vision)
-# Uses YOLOWorld on Apple Silicon MPS + OpenCV QR/red-seal detectors to stay within 16GB RAM.
+# Uses YOLOWorld on Apple Silicon MPS + Apple Vision face/barcode + PP-DocLayoutV3 ONNX seal
+# + OpenCV QR/red-seal detectors to stay within 16GB RAM.
 # Install with:
 #   uv venv --python 3.11 .venv-vision
 #   uv pip install --python .venv-vision/bin/python -r backend/requirements-mac-vision.txt
@@ -10,6 +11,9 @@ clip @ https://github.com/ultralytics/CLIP/archive/refs/heads/main.zip
 ftfy>=6.1.0
 regex>=2023.0.0
 opencv-python-headless>=4.9.0
+onnxruntime>=1.20.0
+pyobjc-framework-Vision>=11.0; sys_platform == "darwin"
+pyobjc-framework-Quartz>=11.0; sys_platform == "darwin"
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 Pillow>=10.0.0

@@ -303,6 +303,7 @@ class Settings(BaseSettings):
     PRESET_STORE_PATH: str = ""
     ENTITY_TYPES_STORE_PATH: str = ""
     MODEL_CONFIG_PATH: str = ""
+    RUNTIME_SETTINGS_STORE_PATH: str = ""
 
     # PaddleOCR-VL 微服务配置（独立进程，端口8082）
     OCR_BASE_URL: str = "http://127.0.0.1:8082"
@@ -795,6 +796,10 @@ class Settings(BaseSettings):
             self.MODEL_CONFIG_PATH = os.path.join(d, "model_config.json")
         else:
             self.MODEL_CONFIG_PATH = _resolve_local_path(self.MODEL_CONFIG_PATH)
+        if not self.RUNTIME_SETTINGS_STORE_PATH:
+            self.RUNTIME_SETTINGS_STORE_PATH = os.path.join(d, "runtime_settings.json")
+        else:
+            self.RUNTIME_SETTINGS_STORE_PATH = _resolve_local_path(self.RUNTIME_SETTINGS_STORE_PATH)
         # JWT 密钥：优先环境变量，否则从 data 目录加载或首次生成并持久化
         if not self.JWT_SECRET_KEY:
             env_key = os.environ.get("JWT_SECRET_KEY", "") or os.environ.get("LEGAL_REDACTION_JWT_SECRET", "")

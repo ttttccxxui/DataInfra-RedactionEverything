@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.core.config import settings
+from app.services import runtime_profile_service
 from app.services.ocr_has_vision_service import OCRTextBlock
 from app.services.vision.has_text_payload import (
     _build_has_text_payload,
@@ -611,7 +612,7 @@ async def run_has_text_analysis(
                 compact_value = _compact_text(value)
                 if compact_value and len(compact_value) >= value_min_len:
                     consumed_values.append(compact_value)
-        smart_residual_gate = bool(getattr(settings, "HAS_VISION_SMART_RESIDUAL_GATE", False))
+        smart_residual_gate = runtime_profile_service.effective_flag("has_vision_smart_residual_gate")
         if smart_residual_gate:
             min_blocks = int(getattr(settings, "HAS_VISION_RESIDUAL_DILUTION_MIN_BLOCKS", 45) or 45)
             min_chars = int(getattr(settings, "HAS_VISION_RESIDUAL_DILUTION_MIN_CHARS", 1100) or 1100)

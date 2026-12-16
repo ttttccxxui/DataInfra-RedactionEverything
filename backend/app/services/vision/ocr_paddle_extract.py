@@ -36,7 +36,7 @@ from app.services.vision.ocr_cache import (
     _set_cached_ocr_output,
     _wait_for_ocr_output_inflight,
 )
-from app.services.vision.ocr_image_prep import _is_effectively_blank_page
+from app.services.vision.ocr_image_prep import _is_effectively_blank_page, reusable_png_bytes
 from app.services.vision.ocr_tuning import (
     _COARSE_MULTILINE_HEIGHT_MULT,
     _COARSE_MULTILINE_MIN_COMPACT_LEN,
@@ -67,6 +67,7 @@ def run_paddle_ocr(
     require_visual_regions: bool = False,
     selected_entity_types: list[str] | None = None,
     stage_status: dict[str, Any] | None = None,
+    source_image_bytes: bytes | None = None,
 ) -> tuple[list[OCRTextBlock], list[SensitiveRegion]]:
     """
     Call PaddleOCR-VL microservice (port 8082) to extract text blocks and visual
@@ -101,7 +102,7 @@ def run_paddle_ocr(
     def image_bytes() -> bytes:
         nonlocal encoded_image_bytes
         if encoded_image_bytes is None:
-            encoded_image_bytes = _image_png_bytes(image)
+            encoded_image_bytes = reusable_png_bytes(image, source_image_bytes) or _image_png_bytes(image)
         return encoded_image_bytes
 
     selected = {_canonical_image_text_type(type_id) for type_id in (selected_entity_types or [])}

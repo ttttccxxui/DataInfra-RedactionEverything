@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from PIL import Image, ImageOps
+from PIL import Image
 
 from app.core.config import settings
 from app.core.retry import RETRYABLE_HTTPX, retry_async
@@ -19,7 +19,7 @@ from app.core.visual_feature_categories import (
     normalize_visual_slug,
 )
 from app.models.schemas import BoundingBox
-from app.services import model_config_service
+from app.services import model_config_service, runtime_profile_service
 from app.services.vision.locate_payload import (
     _COORD_MODE_TOLERANCE,  # noqa: F401  # re-exported for API stability
     _JPEG_QUALITY,
@@ -48,6 +48,7 @@ from app.services.vision.machine_code_detector import (
     QR_CODE_SLUG,
     detect_machine_code_regions,
 )
+from app.services.vision.ocr_image_prep import prepare_image
 from app.services.vision.seal_color_cascade import (
     propose_colored_seal_regions,
     raw_colored_component_bboxes,
@@ -77,6 +78,10 @@ _DEFAULT_TOP_P = 0.9
 # Default confidence when the model omits one
 _DEFAULT_DETECT_CONFIDENCE = 0.8
 _DEFAULT_CHECKLIST_CONFIDENCE = 0.82
+# Tile-retry signature boxes below this confidence are dropped: cropped UI/form
+# tiles produced ~0.4 false signature hits on screenshots and ID scans while real
+# tile-recovered signatures scored >=0.58 (chat/ID false 0.41-0.44 vs contract p12 0.59).
+_TILE_RETRY_SIGNATURE_MIN_CONF = 0.5
 
 # Generic handwriting-grounding queries fed to LocateAnything so its 2D boxes
 # can supply real per-row geometry for tightening over-tall OCR value boxes.
@@ -109,7 +114,7 @@ def _get_shared_http_client() -> httpx.AsyncClient:
 
 
 def _tile_retry_excluded_slugs() -> set[str]:
-    raw = str(getattr(settings, "VISUAL_TILE_RETRY_EXCLUDE_SLUGS", "") or "").strip()
+    raw = runtime_profile_service.effective_tile_retry_excluded_slugs()
     if not raw:
         return set()
     return {
@@ -150,6 +155,31 @@ def _both_margins(slug: str, width: int, height: int) -> list[tuple[int, int, in
     """Full-height outer-third margin strips (binding-seal probe geometry)."""
     strip = max(1, width // 3)
     return [(0, 0, strip, height), (width - strip, 0, width, height)]
+
+
+def _encode_tile_requests(
+    image_data: bytes,
+    slugs: list[str],
+    tiles_for=None,
+) -> tuple[int, int, list[tuple[bytes, tuple[str, int, int, int, int]]]]:
+    image, width, height = prepare_image(image_data)
+    if width < 2 or height < 2:
+        return width, height, []
+    requests: list[tuple[bytes, tuple[str, int, int, int, int]]] = []
+    for slug in slugs:
+        if tiles_for is not None:
+            tiles = tiles_for(slug, width, height)
+        elif slug in _TILE_RETRY_MARGIN_SLUGS:
+            tiles = _margin_tiles(width, height)
+        elif slug in _TILE_RETRY_GRID_SLUGS:
+            tiles = _grid_tiles(width, height)
+        else:
+            tiles = _bottom_tiles(width, height)
+        for x0, y0, x1, y1 in tiles:
+            encoded = io.BytesIO()
+            image.crop((x0, y0, x1, y1)).save(encoded, format="JPEG", quality=_JPEG_QUALITY)
+            requests.append((encoded.getvalue(), (slug, x0, y0, x1 - x0, y1 - y0)))
+    return width, height, requests
 
 
 class LocateAnythingGroundingService:
@@ -209,7 +239,7 @@ class LocateAnythingGroundingService:
             ))
             if (
                 not bool(getattr(settings, "VISUAL_SEAL_COLOR_CASCADE", True))
-                and bool(getattr(settings, "VISUAL_EDGE_SEAL_REFINE", True))
+                and runtime_profile_service.effective_flag("visual_edge_seal_refine")
                 and model_slugs
                 and "official_seal" in model_slugs
             )
@@ -234,7 +264,7 @@ class LocateAnythingGroundingService:
         # boxes and awaits (or discards) these tasks — output is identical,
         # only the wall-clock overlaps. Gated on the same VISUAL_TILE_RETRY
         # flag as the consumer (kill switch works in both places).
-        tile_retry_enabled = bool(getattr(settings, "VISUAL_TILE_RETRY", True))
+        tile_retry_enabled = runtime_profile_service.effective_flag("visual_tile_retry")
         excluded_tile_slugs = _tile_retry_excluded_slugs()
         _retriable = (
             _TILE_RETRY_MARGIN_SLUGS | _TILE_RETRY_BOTTOM_SLUGS | _TILE_RETRY_GRID_SLUGS
@@ -419,9 +449,7 @@ class LocateAnythingGroundingService:
             #   binding-seal column; the color connected-component says they
             #   are one impression): send to the confirm crop.
             try:
-                image = ImageOps.exif_transpose(
-                    Image.open(io.BytesIO(image_data))
-                ).convert("RGB")
+                image, _, _ = prepare_image(image_data)
             except Exception:
                 logger.warning("Seal color cascade: image decode failed", exc_info=True)
                 image = None
@@ -542,7 +570,7 @@ class LocateAnythingGroundingService:
                 added, len(to_confirm), _elapsed_ms(cascade_start),
             )
         elif (
-            bool(getattr(settings, "VISUAL_EDGE_SEAL_REFINE", True))
+            runtime_profile_service.effective_flag("visual_edge_seal_refine")
             and model_slugs
             and "official_seal" in model_slugs
         ):
@@ -672,12 +700,18 @@ class LocateAnythingGroundingService:
             # done-callback already consumes any exception.
             await asyncio.gather(*leftover_specs, return_exceptions=True)
 
-        boxes = self._drop_solid_fill_seals(boxes, image_data)
-        boxes = self._drop_skin_hue_fingerprints(boxes, image_data)
-        boxes = self._snap_fingerprints_to_ink(boxes, image_data)
+        boxes = await asyncio.to_thread(self._postprocess_visual_boxes, boxes, image_data)
         timings.total = _elapsed_ms(total_start)
         logger.info("LocateAnything fixed visual stage parsed %d boxes", len(boxes))
         return boxes, timings.as_dict()
+
+    def _postprocess_visual_boxes(
+        self, boxes: list[BoundingBox], image_data: bytes
+    ) -> list[BoundingBox]:
+        boxes = self._drop_solid_fill_seals(boxes, image_data)
+        boxes = self._drop_skin_hue_fingerprints(boxes, image_data)
+        boxes = self._snap_fingerprints_to_ink(boxes, image_data)
+        return boxes
 
     @staticmethod
     def _snap_fingerprints_to_ink(
@@ -727,7 +761,7 @@ class LocateAnythingGroundingService:
             # One box PER ink deposit, never their union: a connected
             # component IS a separate deposit by definition, so a loose LA box
             # straddling two prints (0710 农业合同: one box spanned both the
-            # 甲方 and 刘悦 prints plus the signature between them) splits
+            # 甲方 and 刘某 prints plus the signature between them) splits
             # into one exact box per print.
             for index, (cx, cy, cw, ch) in enumerate(touched):
                 out.append(b.model_copy(update={
@@ -748,7 +782,7 @@ class LocateAnythingGroundingService:
         full-frame box of the same type is the zoom second-guessing the
         page-scale call - discard it. A tile hit overlapping a box of a
         DIFFERENT type is a different entity sharing pixels (a thumbprint
-        pressed onto a handwritten name, 0710 农业合同实证) and must be kept;
+        pressed onto a handwritten name, 合同实证) and must be kept;
         type equality is a string identity, so custom types participate with
         no enumeration.
         """
@@ -793,8 +827,7 @@ class LocateAnythingGroundingService:
 
             from app.services.vision.seal_color_cascade import _CHROMA_FLOOR
 
-            image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_data))).convert("RGB")
-            width, height = image.size
+            image, width, height = prepare_image(image_data)
             arr = np.asarray(image).astype(np.int16)
             chroma = arr.max(axis=2) - arr.min(axis=2)
         except Exception:
@@ -1188,23 +1221,26 @@ class LocateAnythingGroundingService:
         try:
             import numpy as np
 
-            img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_data))).convert("RGB")
-            arr = np.asarray(img).astype(np.int16)
-            chroma = arr.max(axis=2) - arr.min(axis=2)  # same chroma as the color cascade
-            height, width = chroma.shape[:2]
+            img, width, height = prepare_image(image_data)
         except Exception:
             return boxes
         drop_ids: set[str] = set()
-        for s in seals:
-            x0, y0 = int(s.x * width), int(s.y * height)
-            x1, y1 = int((s.x + s.width) * width), int((s.y + s.height) * height)
-            region = chroma[max(0, y0):min(height, y1), max(0, x0):min(width, x1)]
-            if region.size == 0:
-                continue
-            # majority of the box is colored ink -> a printed fill (banner/logo),
-            # never a stamp impression (which leaves most of its box as paper).
-            if float((region > 45).mean()) > 0.45:
-                drop_ids.add(s.id)
+        try:
+            for s in seals:
+                x0 = max(0, min(width, int(s.x * width)))
+                y0 = max(0, min(height, int(s.y * height)))
+                x1 = max(0, min(width, int((s.x + s.width) * width)))
+                y1 = max(0, min(height, int((s.y + s.height) * height)))
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                region = np.asarray(img.crop((x0, y0, x1, y1))).astype(np.int16)
+                chroma = region.max(axis=2) - region.min(axis=2)
+                # majority of the box is colored ink -> a printed fill (banner/logo),
+                # never a stamp impression (which leaves most of its box as paper).
+                if float((chroma > 45).mean()) > 0.45:
+                    drop_ids.add(s.id)
+        except Exception:
+            return boxes
         if drop_ids:
             logger.info("Dropped %d solid-fill (banner/logo) seal box(es)", len(drop_ids))
             return [b for b in boxes if b.id not in drop_ids]
@@ -1238,30 +1274,33 @@ class LocateAnythingGroundingService:
         try:
             import numpy as np
 
-            img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_data))).convert("RGB")
-            arr = np.asarray(img).astype(np.int16)
-            height, width = arr.shape[:2]
+            img, width, height = prepare_image(image_data)
         except Exception:
             return boxes
         drop_ids: set[str] = set()
-        for b in prints:
-            x0, y0 = int(b.x * width), int(b.y * height)
-            x1, y1 = int((b.x + b.width) * width), int((b.y + b.height) * height)
-            region = arr[max(0, y0):min(height, y1), max(0, x0):min(width, x1)]
-            if region.size == 0:
-                continue
-            red = region[..., 0].astype(float)
-            green = region[..., 1].astype(float)
-            blue = region[..., 2].astype(float)
-            colored = (region.max(axis=2) - region.min(axis=2)) > 45
-            # hue is only meaningful on red-dominant colored pixels; a box with
-            # none carries no ink evidence either way and is kept.
-            reddish = colored & (red > green)
-            if not reddish.any():
-                continue
-            ratio = float(np.median(((green - blue) / np.maximum(red - green, 1.0))[reddish]))
-            if ratio > 0.35:
-                drop_ids.add(b.id)
+        try:
+            for b in prints:
+                x0 = max(0, min(width, int(b.x * width)))
+                y0 = max(0, min(height, int(b.y * height)))
+                x1 = max(0, min(width, int((b.x + b.width) * width)))
+                y1 = max(0, min(height, int((b.y + b.height) * height)))
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                region = np.asarray(img.crop((x0, y0, x1, y1))).astype(np.int16)
+                red = region[..., 0].astype(float)
+                green = region[..., 1].astype(float)
+                blue = region[..., 2].astype(float)
+                colored = (region.max(axis=2) - region.min(axis=2)) > 45
+                # hue is only meaningful on red-dominant colored pixels; a box with
+                # none carries no ink evidence either way and is kept.
+                reddish = colored & (red > green)
+                if not reddish.any():
+                    continue
+                ratio = float(np.median(((green - blue) / np.maximum(red - green, 1.0))[reddish]))
+                if ratio > 0.35:
+                    drop_ids.add(b.id)
+        except Exception:
+            return boxes
         if drop_ids:
             logger.info("Dropped %d skin-hued fingerprint box(es) (real thumb)", len(drop_ids))
             return [b for b in boxes if b.id not in drop_ids]
@@ -1342,31 +1381,21 @@ class LocateAnythingGroundingService:
         collapse in the merge layer (seal hull merge / IoU dedup).
         """
         try:
-            image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_data))).convert("RGB")
+            width, height, encoded_tiles = await asyncio.to_thread(
+                _encode_tile_requests, image_data, list(slugs), tiles_for
+            )
         except Exception:
             logger.warning("tile retry: could not decode page image", exc_info=True)
             return []
-        width, height = image.size
-        if width < 2 or height < 2:
+        if width < 2 or height < 2 or not encoded_tiles:
             return []
         tasks = []
         metas = []
-        for slug in slugs:
-            if tiles_for is not None:
-                tiles = tiles_for(slug, width, height)
-            else:
-                if slug in _TILE_RETRY_MARGIN_SLUGS:
-                    tiles = _margin_tiles(width, height)
-                elif slug in _TILE_RETRY_GRID_SLUGS:
-                    tiles = _grid_tiles(width, height)
-                else:
-                    tiles = _bottom_tiles(width, height)
-            for x0, y0, x1, y1 in tiles:
-                encoded = io.BytesIO()
-                image.crop((x0, y0, x1, y1)).save(encoded, format="JPEG", quality=_JPEG_QUALITY)
-                # Same wording as the full-frame pass — the 清单 owns it.
-                tasks.append(self._post_detect(encoded.getvalue(), [(queries or {}).get(slug, slug)]))
-                metas.append((slug, x0, y0, x1 - x0, y1 - y0))
+        for tile_bytes, meta in encoded_tiles:
+            slug = meta[0]
+            # Same wording as the full-frame pass — the 清单 owns it.
+            tasks.append(self._post_detect(tile_bytes, [(queries or {}).get(slug, slug)]))
+            metas.append(meta)
         results = await asyncio.gather(*tasks, return_exceptions=True)
         boxes: list[BoundingBox] = []
         for (slug, x0, y0, tile_w, tile_h), result in zip(metas, results, strict=False):
@@ -1406,6 +1435,12 @@ class LocateAnythingGroundingService:
                 if mapped is None:
                     continue
                 x, y, box_w, box_h = mapped
+                raw_confidence = float(
+                    raw.get("confidence", _DEFAULT_DETECT_CONFIDENCE)
+                    or _DEFAULT_DETECT_CONFIDENCE
+                )
+                if slug == "signature" and raw_confidence < _TILE_RETRY_SIGNATURE_MIN_CONF:
+                    continue
                 boxes.append(
                     BoundingBox(
                         id=f"locate_tile_{uuid.uuid4().hex[:8]}",
@@ -1416,7 +1451,7 @@ class LocateAnythingGroundingService:
                         type=slug,
                         text=SLUG_TO_NAME_ZH.get(slug, slug),
                         page=page,
-                        confidence=float(raw.get("confidence", _DEFAULT_DETECT_CONFIDENCE) or _DEFAULT_DETECT_CONFIDENCE),
+                        confidence=raw_confidence,
                         source="visual_features",
                         source_detail=source_detail,
                         evidence_source="visual_feature_model",
@@ -1473,6 +1508,9 @@ class LocateAnythingGroundingService:
         }
         if categories is not None:
             body["categories"] = categories
+        sidecar_features = runtime_profile_service.get_sidecar_features()
+        if sidecar_features is not None:
+            body["features"] = sidecar_features
 
         async def request() -> httpx.Response:
             client = _get_shared_http_client()
@@ -1525,6 +1563,9 @@ class LocateAnythingGroundingService:
             "thinking": {"type": "disabled"},
             "enable_thinking": False,
         }
+        sidecar_features = runtime_profile_service.get_sidecar_features()
+        if sidecar_features is not None:
+            payload["features"] = sidecar_features
         url = _json_endpoint(config.base_url or settings.VISUAL_FEATURES_BASE_URL, "chat/completions")
         request_timeout = float(timeout if timeout is not None else settings.VISUAL_FEATURES_TIMEOUT)
 

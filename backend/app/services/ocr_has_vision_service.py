@@ -165,6 +165,7 @@ class OcrHasVisionService:
         require_visual_regions: bool = False,
         selected_entity_types: list[str] | None = None,
         stage_status: dict[str, Any] | None = None,
+        source_image_bytes: bytes | None = None,
     ) -> tuple[list[OCRTextBlock], list[SensitiveRegion]]:
         from app.services.vision.ocr_pipeline import run_paddle_ocr
         return run_paddle_ocr(
@@ -173,6 +174,7 @@ class OcrHasVisionService:
             require_visual_regions=require_visual_regions,
             selected_entity_types=selected_entity_types,
             stage_status=stage_status,
+            source_image_bytes=source_image_bytes,
         )
 
     async def _run_has_text_analysis(
@@ -436,6 +438,7 @@ class OcrHasVisionService:
             require_visual_regions=require_visual_regions,
             selected_entity_types=ocr_selected_entity_type_ids,
             stage_status=duration_ms,
+            source_image_bytes=image_bytes,
         )
         self.last_ocr_blocks = list(ocr_blocks)
         # Per-call, race-free handoff: last_ocr_blocks is a process-wide singleton

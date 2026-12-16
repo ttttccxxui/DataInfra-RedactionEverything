@@ -1250,6 +1250,7 @@ class VisionService:
     ) -> tuple[list[BoundingBox], str | None]:
         text_layer_start = time.perf_counter()
         blocks, width, height = await self.file_parser.get_pdf_page_text_blocks(file_path, page)
+        self._page_ocr_size = (int(width), int(height))
         text_chars = sum(len(str(block.text or "").strip()) for block in blocks)
         self.last_pdf_text_layer_duration_ms = _elapsed_ms(text_layer_start)
         self.last_pdf_text_layer_stats = {
@@ -1320,13 +1321,15 @@ class VisionService:
         # hallucinated-card gate never judges against a concurrent page's blocks.
         self._page_ocr_blocks = page_blocks
 
-        img = Image.open(io.BytesIO(image_data))
-        img = ImageOps.exif_transpose(img)
-
         # 像素级过滤/收紧是纯 CPU 工作，放 worker 线程避免阻塞事件循环。
-        bounding_boxes = await asyncio.to_thread(
-            self._filter_ocr_has_regions, img, regions, page
-        )
+        def _filter_regions_from_bytes() -> tuple[list[BoundingBox], tuple[int, int]]:
+            from app.services.vision.ocr_image_prep import prepare_image
+
+            img, _, _ = prepare_image(image_data)
+            return self._filter_ocr_has_regions(img, regions, page), (img.width, img.height)
+
+        bounding_boxes, page_size = await asyncio.to_thread(_filter_regions_from_bytes)
+        self._page_ocr_size = page_size
         bounding_boxes = self._drop_contained_same_type_text(bounding_boxes)
         return bounding_boxes, result_image_base64
 
