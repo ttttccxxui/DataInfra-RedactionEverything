@@ -18,7 +18,6 @@ from app.services.vision.ocr_tuning import (
     _BLANK_PAGE_THUMBNAIL_PX,
 )
 
-
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _PNG_COLOR_KEYS = ("icc_profile", "gamma", "srgb", "chromaticity", "transparency")
 
