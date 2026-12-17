@@ -9,11 +9,15 @@ import hashlib
 import inspect
 import io
 import logging
-from collections import OrderedDict
 import re
 import time
 import uuid
+from collections import OrderedDict
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -775,7 +779,7 @@ class VisionService:
             ]
             if not candidates:
                 continue
-            la = min(candidates, key=lambda l: abs((l.y + l.height / 2.0) - cy))
+            la = min(candidates, key=lambda cand: abs((cand.y + cand.height / 2.0) - cy))
             x0 = max(0, int(box.x * pw))
             x1 = min(pw, int((box.x + box.width) * pw))
             win_top = max(0, int((la.y - la.height) * ph))
