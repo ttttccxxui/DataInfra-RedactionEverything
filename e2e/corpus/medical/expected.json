@@ -1,4 +1,7 @@
 {
+  "_synthetic": true,
+  "_data_source": "synthetic",
+  "_disclaimer": "本目录所有语料均为人工合成/虚构测试数据，仅用于脱敏评测，不包含任何真实个人隐私或机构信息。",
   "_comment": "医疗行业包真值。identity=通用PII(必须100%)；standard=机构/地址(≥85%)；domain=病案号/住院号/门诊号等行业专项(独立门槛，观察基线后再收紧)。",
   "_entity_type_ids": ["PERSON", "ID_CARD", "PHONE", "ADDRESS", "INSTITUTION_NAME", "MED_RECORD_ID", "INPATIENT_NO", "REGISTRATION_NO", "AGE", "GENDER", "DATE", "EMAIL", "BANK_CARD", "BIRTH_DATE", "TIME", "PASSPORT", "SOCIAL_SECURITY"],
   "_domain_min_recall": 0.6,

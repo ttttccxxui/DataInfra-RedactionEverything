@@ -32,6 +32,7 @@ python golden_batch.py
 - 选择器优先 `data-testid`；新功能落地时同步补 testid。
 - 每个脚本一个场景函数，`common.run()` 负责起浏览器/登录/结果横幅（`E2E_PASS xxx`）；失败自动存全页截图+正文到 `e2e/.artifacts/`。
 - 失败=抛 AssertionError，退出码非 0，CI 可直接接。
+- 语料合规：`e2e/corpus/` 下全部为人工合成测试数据，详见 `e2e/corpus/README.md`，严禁提交真实敏感信息。
 - ⚠️ 改这个目录的中文文件别用 PowerShell Get/Set-Content 回转（GBK 读+UTF8 写=乱码），用编辑工具直接写。
 
 ## 已编码的坑

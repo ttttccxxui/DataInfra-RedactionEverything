@@ -1,4 +1,7 @@
 {
+  "_synthetic": true,
+  "_data_source": "synthetic",
+  "_disclaimer": "本目录所有语料均为人工合成/虚构测试数据，仅用于脱敏评测，不包含任何真实个人隐私或机构信息。",
   "_comment": "法律行业包黄金语料真值。categories: identity=漏检不可接受(目标100%), standard=常规(计入总召回)。match=返回实体文本与真值互相包含即命中(类型不计入召回门槛,单独报告)。",
   "contract_01.txt": {
     "identity": [

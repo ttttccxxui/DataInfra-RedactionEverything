@@ -1,4 +1,7 @@
 {
+  "_synthetic": true,
+  "_data_source": "synthetic",
+  "_disclaimer": "本目录所有语料均为人工合成/虚构测试数据，仅用于脱敏评测，不包含任何真实个人隐私或机构信息。",
   "_comment": "金融行业包真值。domain=客户号/商户号/交易流水号/风险评级等金融专项。",
   "_entity_type_ids": ["PERSON", "ID_CARD", "PHONE", "EMAIL", "ADDRESS", "INSTITUTION_NAME", "BANK_NAME", "BANK_CARD", "BANK_ACCOUNT", "AMOUNT", "DATE", "FIN_CUSTOMER_ID", "FIN_MERCHANT_ID", "FIN_TRANSACTION_ID", "FIN_RISK_RATING", "PASSPORT"],
   "_domain_min_recall": 0.6,

@@ -55,6 +55,9 @@ def main() -> None:
     # 行业包可指定识别项集合（如医疗预设的 17 项）与 domain 档独立门槛
     entity_type_ids = expected.get("_entity_type_ids") or None
     domain_min = float(expected.get("_domain_min_recall") or 0.6)
+    is_synthetic = bool(expected.get("_synthetic"))
+    data_source = str(expected.get("_data_source") or ("synthetic" if is_synthetic else "unknown"))
+    disclaimer = str(expected.get("_disclaimer") or "").strip()
 
     rows: list[tuple[str, str, str, str, str]] = []
     misses: list[str] = []
@@ -107,9 +110,12 @@ def main() -> None:
     dom_recall = stats["domain"][0] / max(1, dom_total)
     type_acc = type_ok[0] / max(1, type_ok[1])
 
+    source_label = f"合成测试数据（`{data_source}`）" if is_synthetic or data_source == "synthetic" else data_source
+    source_line = f"- 数据来源: {source_label}" + (f" — {disclaimer}" if disclaimer else "")
     lines = [
         f"# 行业包召回记分卡 — {PACK}",
         "",
+        source_line,
         f"- identity 召回: **{stats['identity'][0]}/{stats['identity'][1]} = {id_recall:.1%}**（门槛 100%）",
         f"- standard 召回: **{stats['standard'][0]}/{stats['standard'][1]} = {std_recall:.1%}**（门槛 85%）",
     ]
