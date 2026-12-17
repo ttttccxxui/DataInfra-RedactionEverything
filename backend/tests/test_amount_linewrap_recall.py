@@ -12,9 +12,13 @@
    恒等式), 多遮方向安全。
 """
 import asyncio
+import json
+from pathlib import Path
 
 from app.services.ocr_has_vision_service import OCRTextBlock
+from app.services.pipeline_service import PRESET_OCR_HAS_TYPES
 from app.services.vision.has_text_analysis import _narrow_amount_entities
+from app.services.vision.has_text_payload import _build_has_text_type_names
 from app.services.vision.ocr_entity_match import match_entities_to_ocr
 
 
@@ -71,3 +75,22 @@ def test_no_digit_occurrence_no_region():
     block = _block("与本合同无关的一行文字", 100, 100)
     regions = match_entities_to_ocr([block], [{"type": "AMOUNT", "text": "￥360000元"}])
     assert regions == []
+
+
+def test_amount_is_default_enabled_in_both_presets():
+    config_dir = Path(__file__).resolve().parents[1] / "config"
+    pipeline = json.loads((config_dir / "preset_pipeline_types.json").read_text(encoding="utf-8"))
+    entity = json.loads((config_dir / "preset_entity_types.json").read_text(encoding="utf-8"))
+    amount = next(item for item in pipeline["ocr_has"] if item["id"] == "AMOUNT")
+
+    assert amount["default_enabled"] is True
+    assert amount["query_labels"] == ["金额", "大写金额"]
+    assert entity["AMOUNT"]["default_enabled"] is True
+
+
+def test_default_has_text_query_covers_numeric_and_uppercase_amounts():
+    default_items = [item for item in PRESET_OCR_HAS_TYPES if item.enabled and item.default_enabled]
+    labels = _build_has_text_type_names(default_items)
+
+    assert "金额" in labels
+    assert "大写金额" in labels

@@ -482,6 +482,20 @@ function ensureWindowsVenv() {
 }
 
 async function main() {
+  if (process.platform === 'darwin') {
+    const macScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dev-mac.mjs');
+    const child = spawn(process.execPath, [macScript, ...process.argv.slice(2)], {
+      cwd: repoRoot,
+      env: process.env,
+      stdio: 'inherit',
+    });
+    children.push(child);
+    const exitCode = await new Promise((resolve) => {
+      child.on('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+      child.on('error', () => resolve(1));
+    });
+    process.exit(exitCode);
+  }
   if (process.platform !== 'win32') {
     throw new PublicStartupError('platform');
   }

@@ -631,6 +631,101 @@ def _match_cross_block_entity(
     return out
 
 
+
+def _match_cross_block_wrapped_text(
+    entity_text: str,
+    entity_type: str,
+    prepared_blocks: list[tuple[OCRTextBlock, str, bool]],
+    line_height: float | None = None,
+) -> list[SensitiveRegion]:
+    """Match a wrapped value whose line break was dropped by HaS.
+
+    HaS often returns a wrapped entity without the newline
+    ("…示例路 22号三楼302室"), so the single-block pass finds nothing.
+    Join 2-3 adjacent blocks (ignoring whitespace) and map the matched span
+    back to per-block regions.
+    """
+    entity_compact = _compact_text(entity_text).rstrip("。.;；")
+    if len(entity_compact) < 4:
+        return []
+    direct = [
+        (block, block_text)
+        for block, block_text, is_table_virtual in prepared_blocks
+        if not is_table_virtual and not block_text.startswith("<table")
+    ]
+    for window_size in (2, 3):
+        for start in range(len(direct) - window_size + 1):
+            window = direct[start : start + window_size]
+            adjacent = True
+            line_h = float(line_height) if line_height else max(1.0, min(b.height for b, _t in window))
+            for k in range(window_size - 1):
+                b1, _t1 = window[k]
+                b2, _t2 = window[k + 1]
+                gap = b2.top - (b1.top + b1.height)
+                if gap > line_h * 3.5 or gap < -line_h * 1.5:
+                    adjacent = False
+                    break
+                if b2.left >= b1.left + b1.width or b2.left + b2.width <= b1.left:
+                    adjacent = False
+                    break
+            if not adjacent:
+                continue
+            chars: list[str] = []
+            mapping: list[tuple[int, int]] = []
+            for bi, (_block, text) in enumerate(window):
+                for ci, ch in enumerate(text):
+                    if ch.isspace():
+                        continue
+                    chars.append(ch)
+                    mapping.append((bi, ci))
+            joined = "".join(chars)
+            pos = joined.find(entity_compact)
+            if pos < 0:
+                continue
+            end = pos + len(entity_compact)
+            involved: dict[int, tuple[int, int]] = {}
+            for k in range(pos, end):
+                bi, ci = mapping[k]
+                lo, hi = involved.get(bi, (ci, ci))
+                involved[bi] = (min(lo, ci), max(hi, ci))
+            if len(involved) < 2:
+                continue
+            out: list[SensitiveRegion] = []
+            for bi in sorted(involved):
+                start_ci, end_ci = involved[bi]
+                block, text = window[bi]
+                piece_text = text[start_ci : end_ci + 1].strip() or entity_text
+                line_rects = _entity_char_box_line_rects(
+                    block, text, start_ci, end_ci + 1, line_height
+                )
+                if line_rects:
+                    for lx1, ly1, lx2, ly2 in line_rects:
+                        out.append(SensitiveRegion(
+                            text=piece_text,
+                            entity_type=entity_type,
+                            left=lx1,
+                            top=ly1,
+                            width=lx2 - lx1,
+                            height=ly2 - ly1,
+                            confidence=1.0,
+                            source="text_match",
+                        ))
+                else:
+                    out.append(SensitiveRegion(
+                        text=piece_text,
+                        entity_type=entity_type,
+                        left=block.left,
+                        top=block.top,
+                        width=block.width,
+                        height=block.height,
+                        confidence=1.0,
+                        source="text_match",
+                    ))
+            if out:
+                return out
+    return []
+
+
 def match_entities_to_ocr(
     ocr_blocks: list[OCRTextBlock],
     entities: list[dict[str, str]],
@@ -956,6 +1051,19 @@ def match_entities_to_ocr(
                 )
                 continue
             regions.append(region)
+
+        if not matched and "\n" not in entity_text:
+            wrapped_regions = _match_cross_block_wrapped_text(
+                entity_text, normalized_type, prepared_blocks, document_line_height
+            )
+            if wrapped_regions:
+                regions.extend(wrapped_regions)
+                logger.debug(
+                    "MATCH '%s' across %d wrapped block(s)",
+                    entity_text,
+                    len(wrapped_regions),
+                )
+                matched = True
 
         # Fuzzy match (handles minor OCR misreads). Runs only after NO block
         # contained the value: the old in-loop fuzzy fired on an earlier

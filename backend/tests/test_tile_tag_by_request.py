@@ -34,3 +34,23 @@ def _tiny_jpeg() -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="JPEG")
     return buf.getvalue()
+
+
+def test_tile_low_confidence_signature_box_dropped(monkeypatch):
+    async def fake_post(self, image_data, categories):
+        return [{"category": categories[0].lower(), "x": 0.2, "y": 0.3, "width": 0.3, "height": 0.2, "confidence": 0.41}]
+
+    monkeypatch.setattr(LocateAnythingGroundingService, "_post_detect", fake_post)
+    svc = LocateAnythingGroundingService()
+    boxes = asyncio.run(svc._detect_on_tiles(_tiny_jpeg(), 1, ["signature"]))
+    assert boxes == []
+
+
+def test_tile_high_confidence_signature_box_kept(monkeypatch):
+    async def fake_post(self, image_data, categories):
+        return [{"category": categories[0].lower(), "x": 0.2, "y": 0.3, "width": 0.3, "height": 0.2, "confidence": 0.59}]
+
+    monkeypatch.setattr(LocateAnythingGroundingService, "_post_detect", fake_post)
+    svc = LocateAnythingGroundingService()
+    boxes = asyncio.run(svc._detect_on_tiles(_tiny_jpeg(), 1, ["signature"]))
+    assert boxes and all(b.confidence == 0.59 for b in boxes)

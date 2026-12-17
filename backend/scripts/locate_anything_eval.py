@@ -236,12 +236,28 @@ class LocateAnythingWorker:
         from transformers import AutoModel, AutoProcessor, AutoTokenizer
 
         self.torch = torch
-        if not torch.cuda.is_available():
-            # Project rule: GPU-only, no silent CPU fallback (same philosophy as
-            # ocr_server's _require_gpu_or_exit). Fail loudly instead of quietly
-            # running a 3B model on CPU.
-            raise RuntimeError("LocateAnything requires CUDA, but torch.cuda.is_available() is False")
-        self.device = "cuda"
+        requested_device = os.environ.get("LOCATE_ANYTHING_DEVICE", "cuda").strip().lower() or "cuda"
+        mps_available = bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
+        if requested_device == "auto":
+            if torch.cuda.is_available():
+                self.device = "cuda"
+            elif mps_available:
+                self.device = "mps"
+            else:
+                self.device = "cpu"
+        elif requested_device == "mps":
+            if not mps_available:
+                raise RuntimeError("LOCATE_ANYTHING_DEVICE=mps requested, but MPS is not available")
+            self.device = "mps"
+        elif requested_device == "cpu":
+            self.device = "cpu"
+        else:
+            if not torch.cuda.is_available():
+                # Project rule: GPU-only, no silent CPU fallback (same philosophy as
+                # ocr_server's _require_gpu_or_exit). Fail loudly instead of quietly
+                # running a 3B model on CPU.
+                raise RuntimeError("LocateAnything requires CUDA, but torch.cuda.is_available() is False")
+            self.device = "cuda"
         self.dtype = getattr(torch, dtype_name)
         resolved = self._resolve_model(model_path, backend)
         print(f"[model] loading {resolved} on {self.device} dtype={dtype_name}", flush=True)

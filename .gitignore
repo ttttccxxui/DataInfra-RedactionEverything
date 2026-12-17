@@ -10,7 +10,10 @@ __pycache__/
 .env.*
 !.env.example
 !.env.production.example
+!.env.mac.example
 .venv/
+.venv-ocr/
+.venv-vision/
 venv/
 *.egg-info/
 dist/

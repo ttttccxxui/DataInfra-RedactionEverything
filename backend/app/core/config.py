@@ -234,6 +234,10 @@ class Settings(BaseSettings):
     # detect stage always fans out one category per call; keep the zero-recall
     # tile retry on to recover small / edge objects the full-frame pass drops.
     VISUAL_TILE_RETRY: bool = True
+    # Comma-separated visual slugs to exclude from tile retry (e.g. "official_seal"
+    # when full-frame OpenCV edge-seal detection already handles binding seals).
+    # Empty by default -> unchanged CUDA/LocateAnything behavior.
+    VISUAL_TILE_RETRY_EXCLUDE_SLUGS: str = ""
     # HaS-Image YOLO supplement service (empty = disabled). Runs every page
     # alongside the grounding model: native-resolution small-object recall
     # (stacked seal halves, watermark QR codes) at ~100ms.
@@ -299,6 +303,7 @@ class Settings(BaseSettings):
     PRESET_STORE_PATH: str = ""
     ENTITY_TYPES_STORE_PATH: str = ""
     MODEL_CONFIG_PATH: str = ""
+    RUNTIME_SETTINGS_STORE_PATH: str = ""
 
     # PaddleOCR-VL 微服务配置（独立进程，端口8082）
     OCR_BASE_URL: str = "http://127.0.0.1:8082"
@@ -430,6 +435,17 @@ class Settings(BaseSettings):
     # Conservative default keeps existing recall; raise only to skip low-signal
     # OCR pages before sending them to HaS Text.
     HAS_VISION_MIN_TEXT_CHARS_FOR_NER: int = 1
+    # Opt-in adaptive dilution gate for the residual re-ask NER pass (default False
+    # preserves full historical residual pass on Win/WSL/CUDA). When enabled, normal
+    # short pages still re-ask partially-consumed multi-column blocks while skipping
+    # full-page re-asks of non-PII boilerplate paragraphs below the dilution thresholds.
+    HAS_VISION_SMART_RESIDUAL_GATE: bool = False
+    HAS_VISION_RESIDUAL_DILUTION_MIN_BLOCKS: int = 45
+    HAS_VISION_RESIDUAL_DILUTION_MIN_CHARS: int = 1100
+    HAS_VISION_RESIDUAL_DILUTION_MIN_TYPES: int = 16
+    # Opt-in parallel dispatch of Bridge reconstructed-line NER alongside Main NER
+    # when HAS_NER_GLOBAL_MAX_INFLIGHT > 1 (overlaps into llama-server continuous batching).
+    HAS_VISION_PARALLEL_BRIDGE_NER: bool = False
 
     # 兼容旧环境变量 HAS_BASE_URL
     HAS_BASE_URL: str | None = None
@@ -780,6 +796,10 @@ class Settings(BaseSettings):
             self.MODEL_CONFIG_PATH = os.path.join(d, "model_config.json")
         else:
             self.MODEL_CONFIG_PATH = _resolve_local_path(self.MODEL_CONFIG_PATH)
+        if not self.RUNTIME_SETTINGS_STORE_PATH:
+            self.RUNTIME_SETTINGS_STORE_PATH = os.path.join(d, "runtime_settings.json")
+        else:
+            self.RUNTIME_SETTINGS_STORE_PATH = _resolve_local_path(self.RUNTIME_SETTINGS_STORE_PATH)
         # JWT 密钥：优先环境变量，否则从 data 目录加载或首次生成并持久化
         if not self.JWT_SECRET_KEY:
             env_key = os.environ.get("JWT_SECRET_KEY", "") or os.environ.get("LEGAL_REDACTION_JWT_SECRET", "")

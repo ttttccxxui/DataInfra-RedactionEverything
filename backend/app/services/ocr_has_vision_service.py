@@ -165,6 +165,7 @@ class OcrHasVisionService:
         require_visual_regions: bool = False,
         selected_entity_types: list[str] | None = None,
         stage_status: dict[str, Any] | None = None,
+        source_image_bytes: bytes | None = None,
     ) -> tuple[list[OCRTextBlock], list[SensitiveRegion]]:
         from app.services.vision.ocr_pipeline import run_paddle_ocr
         return run_paddle_ocr(
@@ -173,6 +174,7 @@ class OcrHasVisionService:
             require_visual_regions=require_visual_regions,
             selected_entity_types=selected_entity_types,
             stage_status=stage_status,
+            source_image_bytes=source_image_bytes,
         )
 
     async def _run_has_text_analysis(
@@ -284,6 +286,47 @@ class OcrHasVisionService:
             logger.info("Regex fallback added %d regions", len(new_regions))
         return new_regions
 
+    def _apply_credit_code_recall(
+        self,
+        ocr_blocks: list[OCRTextBlock],
+        entity_type_ids: list[str],
+        existing_regions: list[SensitiveRegion],
+    ) -> list[SensitiveRegion]:
+        """Deterministic label→code recall for 统一社会信用代码.
+
+        HaS can miss the value on a long page. The label + 18-character value
+        is a fixed form-field shape, so read it directly from OCR text when the
+        caller selected CREDIT_CODE, then let the normal matcher produce the
+        same char-box-tight regions NER matches get.
+        """
+        selected = {_canonical_image_text_type(type_id) for type_id in entity_type_ids}
+        if "CREDIT_CODE" not in selected or not ocr_blocks:
+            return []
+
+        from app.services.vision.ocr_credit_code import extract_labeled_credit_codes
+        from app.services.vision.ocr_table_semantics import _block_search_text
+
+        covered = {
+            region.text
+            for region in existing_regions
+            if _canonical_image_text_type(region.entity_type) == "CREDIT_CODE"
+        }
+        codes: list[str] = []
+        for block in ocr_blocks:
+            for code in extract_labeled_credit_codes(_block_search_text(block)):
+                if code not in covered and code not in codes:
+                    codes.append(code)
+        if not codes:
+            return []
+
+        regions = self._match_entities_to_ocr(
+            ocr_blocks,
+            [{"type": "CREDIT_CODE", "text": code} for code in codes],
+        )
+        if regions:
+            logger.info("Credit-code label recall added %d regions", len(regions))
+        return regions
+
     def _draw_regions_on_image(
         self,
         image: Image.Image,
@@ -354,6 +397,7 @@ class OcrHasVisionService:
         # 正则兜底：文本链路最后一步，补齐 HaS Text 漏检的自定义正则类型
         # （未配置任何 regex 类型时严格无操作）
         if ocr_blocks:
+            regions.extend(self._apply_credit_code_recall(ocr_blocks, entity_type_ids, regions))
             regions.extend(self._apply_regex_fallback(ocr_blocks, 0, 0))
 
         duration_ms["draw"] = 0
@@ -436,6 +480,7 @@ class OcrHasVisionService:
             require_visual_regions=require_visual_regions,
             selected_entity_types=ocr_selected_entity_type_ids,
             stage_status=duration_ms,
+            source_image_bytes=image_bytes,
         )
         self.last_ocr_blocks = list(ocr_blocks)
         # Per-call, race-free handoff: last_ocr_blocks is a process-wide singleton
@@ -503,6 +548,7 @@ class OcrHasVisionService:
         # 正则兜底：文本链路最后一步，补齐 HaS Text 漏检的自定义正则类型
         # （未配置任何 regex 类型时严格无操作）
         if ocr_blocks:
+            all_regions.extend(self._apply_credit_code_recall(ocr_blocks, entity_type_ids, all_regions))
             all_regions.extend(self._apply_regex_fallback(ocr_blocks, width, height))
 
         logger.info("Final detected %d sensitive regions", len(all_regions))

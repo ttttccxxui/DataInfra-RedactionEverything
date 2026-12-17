@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 # ---------------------------------------------------------------------------
 # Module-level state
@@ -254,16 +255,71 @@ def _query_gpu_memory_paddle() -> dict | None:
 
 
 # ---------------------------------------------------------------------------
+# Apple Silicon (macOS Metal / Unified Memory)
+# ---------------------------------------------------------------------------
+
+def _query_gpu_memory_apple_silicon() -> dict | None:
+    """Query Apple Silicon Metal GPU memory usage (MiB) via ioreg + sysctl.
+
+    Only runs on macOS (``sys.platform == "darwin"``). Uses ``IOAccelerator``
+    ``In use system memory`` (fallback ``Alloc system memory``) against total
+    unified memory (``hw.memsize``).
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        ioreg = subprocess.run(
+            ["ioreg", "-r", "-c", "IOAccelerator", "-k", "PerformanceStatistics"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            stdin=subprocess.DEVNULL,
+        )
+        if ioreg.returncode != 0 or not ioreg.stdout:
+            return None
+        match = re.search(r'"In use system memory"\s*=\s*(\d+)', ioreg.stdout)
+        if not match:
+            match = re.search(r'"Alloc system memory"\s*=\s*(\d+)', ioreg.stdout)
+        if not match:
+            return None
+        used_bytes = int(match.group(1))
+
+        mem_proc = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            stdin=subprocess.DEVNULL,
+        )
+        if mem_proc.returncode != 0 or not mem_proc.stdout.strip():
+            return None
+        total_bytes = int(mem_proc.stdout.strip())
+        mib = 1024 * 1024
+        total_mb = max(1, total_bytes // mib)
+        used_mb = max(0, min(total_mb, used_bytes // mib))
+        return {"used_mb": used_mb, "total_mb": total_mb}
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError):
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
 def query_gpu_memory() -> dict | None:
-    """查询 GPU 显存占用。Windows 优先 NVML，Linux 优先 nvidia-smi。"""
-    # Windows：NVML 常比子进程更稳；Linux 上 nvidia-smi 更常见
+    """查询 GPU 显存占用。Windows 优先 NVML，macOS 优先 Apple Silicon IOAccelerator，Linux 优先 nvidia-smi。"""
+    # Windows：NVML 常比子进程更稳；macOS 查 IOAccelerator；Linux 上 nvidia-smi 更常见
     if os.name == "nt":
         order = (
             _query_gpu_memory_pynvml,
             _query_gpu_memory_nvidia_smi,
+            _query_gpu_memory_paddle,
+        )
+    elif sys.platform == "darwin":
+        order = (
+            _query_gpu_memory_apple_silicon,
+            _query_gpu_memory_nvidia_smi,
+            _query_gpu_memory_pynvml,
             _query_gpu_memory_paddle,
         )
     else:

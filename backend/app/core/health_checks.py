@@ -71,6 +71,7 @@ def _normalize_http_health_payload(
         "cpu_fallback_risk",
         "structure_ready",
         "weights",
+        "supports_concurrent_pages",
     ):
         if key in data:
             detail[key] = data[key]
@@ -129,7 +130,13 @@ def _apply_runtime_contract(detail: dict[str, Any], *, service_kind: str) -> Non
             detail["runtime"] = "locateanything"
 
     if detail.get("runtime_mode") not in {"gpu", "cpu", "unknown"}:
-        if gpu_available is True or device.startswith("gpu") or "cuda" in device:
+        if (
+            gpu_available is True
+            or device.startswith("gpu")
+            or "cuda" in device
+            or "mps" in device
+            or "metal" in device
+        ):
             detail["runtime_mode"] = "gpu"
         elif gpu_available is False or device in {"cpu", "xpu", "unknown"}:
             detail["runtime_mode"] = "cpu" if device == "cpu" or gpu_available is False else "unknown"
@@ -344,7 +351,7 @@ def _has_text_runtime_detail() -> dict[str, Any]:
     else:
         detail["gpu_enabled"] = None
         detail["runtime_mode"] = "unknown"
-    detail["runtime_expectation"] = "cuda-gpu"
+    detail["runtime_expectation"] = "metal-gpu" if detail.get("gpu_provider") == "metal" else "cuda-gpu"
     detail["cpu_fallback_risk"] = detail["runtime_mode"] != "gpu"
     return detail
 
@@ -361,7 +368,7 @@ def get_visual_features_runtime_detail() -> dict[str, Any]:
         "gpu_provider": provider,
         "gpu_only_mode": True,
         "cpu_fallback_risk": False,
-        "runtime_expectation": "cuda-gpu",
+        "runtime_expectation": "metal-gpu" if provider == "metal" else "cuda-gpu",
         "max_new_tokens": int(_runtime_config_value("LOCATE_ANYTHING_MAX_NEW_TOKENS") or 8192),
     }
 
@@ -374,7 +381,7 @@ def _infer_gpu_provider(device: str) -> str:
         return "vulkan"
     if "cuda" in value or value.isdigit():
         return "cuda"
-    if "metal" in value:
+    if "metal" in value or "mps" in value:
         return "metal"
     return "configured"
 
