@@ -6,18 +6,18 @@
 
 RedactionEverything is a local-first redaction workbench for sensitive information in real-world files. It combines semantic NER, OCR, visual feature grounding, configurable industry schemas, human review, batch processing, and export workflows so sensitive content can be found, reviewed, and anonymized without sending raw documents to a remote API.
 
-[![License](https://img.shields.io/badge/license-Personal%20Use-blue.svg)](./LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![CI](https://github.com/TracyWang95/DataInfra-RedactionEverything/actions/workflows/ci.yml/badge.svg)](https://github.com/TracyWang95/DataInfra-RedactionEverything/actions/workflows/ci.yml)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 [![GitHub Stars](https://img.shields.io/github/stars/TracyWang95/DataInfra-RedactionEverything.svg?style=flat&logo=github&label=Stars&cacheSeconds=3600)](https://github.com/TracyWang95/DataInfra-RedactionEverything/stargazers)
 
 **Language:** English | [中文](./README_zh.md)
 
-> This project uses a custom [Personal Use License](./LICENSE). Individuals may use it for free personal, non-commercial purposes. Paid work, consulting delivery, companies, institutions, government agencies, teams, hosted services, production deployments, OEM redistribution, and commercial integrations require a separate commercial license.
+> This project is released under the [MIT License](./LICENSE): free to use, modify, distribute, and use commercially, as long as the copyright notice and the license text are kept. Versions published before 2026-12-20 (up to commit `b14f8a5`) remain under the [DataInfra RedactionEverything Personal Use License 1.0](https://github.com/ttttccxxui/DataInfra-RedactionEverything/blob/b14f8a5ba87c49ba2f975aa3f881bcd1ffc45bae/LICENSE).
 >
-> Commercial deployments must also clear third-party component licenses on their own: the LocateAnything-3B weights are released under an **NVIDIA non-commercial license**, and PyMuPDF is **AGPL-3.0** (dual-licensed commercially by Artifex). See [License](#license) for the full component table.
+> Third-party components keep their own licenses, and commercial deployments must clear them on their own: the LocateAnything-3B weights are released under an **NVIDIA non-commercial license**, and PyMuPDF is **AGPL-3.0** (dual-licensed commercially by Artifex). See [License](#license) for the full component table.
 >
-> Commercial licensing, support, procurement terms, and custom delivery: **wwang11@alumni.nd.edu**
+> Support, procurement terms, and custom delivery: **wwang11@alumni.nd.edu**
 
 <p>
   <a href="#overview">Overview</a> &middot;
@@ -440,15 +440,15 @@ npm run build
 
 ## License
 
-This project uses a custom [Personal Use License](./LICENSE):
+This project is released under the [MIT License](./LICENSE):
 
-- Individuals may use it for free personal, non-commercial purposes, including personal projects, learning, research, private experiments, and demos.
-- Paid work, consulting delivery, companies, institutions, government agencies, teams, and other organizations need a separate commercial license for production use, product integration, SaaS, managed services, OEM use, redistribution, and procurement scenarios.
+- Anyone, including companies and other organizations, may use, copy, modify, merge, publish, distribute, sublicense, and sell copies of the software free of charge, including for commercial purposes, as long as the copyright notice and the license text are included in all copies or substantial portions.
+- Versions published before 2026-12-20 (up to commit `b14f8a5`) remain under the [DataInfra RedactionEverything Personal Use License 1.0](https://github.com/ttttccxxui/DataInfra-RedactionEverything/blob/b14f8a5ba87c49ba2f975aa3f881bcd1ffc45bae/LICENSE).
 - Model weights, third-party dependencies, and datasets are governed by their own licenses.
 
 ### Third-Party Licensing for Commercial Deployments
 
-A commercial license for this project does **not** cover third-party components. Before any commercial or production deployment, clear these yourself:
+The MIT License of this project does **not** cover third-party components. Before any commercial or production deployment, clear these yourself:
 
 | Component | License | What it means commercially |
 |---|---|---|
@@ -458,7 +458,7 @@ A commercial license for this project does **not** cover third-party components.
 | PaddleOCR / PP-OCRv6 / PP-StructureV3 / PaddleOCR-VL | Apache-2.0 | Commercial use permitted under Apache terms. |
 | vLLM, Transformers, OpenCV | Apache-2.0 | Commercial use permitted under Apache terms. |
 
-Commercial licensing: **wwang11@alumni.nd.edu**
+Support and custom delivery: **wwang11@alumni.nd.edu**
 
 ---
 
