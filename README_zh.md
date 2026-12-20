@@ -6,18 +6,18 @@
 
 RedactionEverything 是一个面向真实文件中敏感信息的本地优先脱敏工作台。它将语义 NER、OCR、视觉特征定位、可配置行业 Schema、人工复核、批量处理与导出工作流结合在一起，让敏感内容可以被发现、复核与匿名化，而无需把原始文件发送到远程 API。
 
-[![License](https://img.shields.io/badge/license-Personal%20Use-blue.svg)](./LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![CI](https://github.com/TracyWang95/DataInfra-RedactionEverything/actions/workflows/ci.yml/badge.svg)](https://github.com/TracyWang95/DataInfra-RedactionEverything/actions/workflows/ci.yml)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#贡献)
 [![GitHub Stars](https://img.shields.io/github/stars/TracyWang95/DataInfra-RedactionEverything.svg?style=flat&logo=github&label=Stars&cacheSeconds=3600)](https://github.com/TracyWang95/DataInfra-RedactionEverything/stargazers)
 
 **语言：** [English](./README.md) | 中文
 
-> 本项目采用自定义的 [个人使用许可证](./LICENSE)。个人可免费用于个人、非商业目的。付费交付、咨询交付、公司、机构、政府部门、团队、托管服务、生产部署、OEM 再分发以及商业集成需要单独的商业许可证。
+> 本项目采用 [MIT 许可证](./LICENSE)：可免费使用、修改、分发和商用，只需保留版权声明和许可声明。2026 年 12 月 20 日之前发布的版本（截至提交 `b14f8a5`）仍适用 [DataInfra RedactionEverything 个人使用许可证 1.0](https://github.com/ttttccxxui/DataInfra-RedactionEverything/blob/b14f8a5ba87c49ba2f975aa3f881bcd1ffc45bae/LICENSE)。
 >
-> 商业部署还须自行清理第三方组件授权：LocateAnything-3B 权重采用 **NVIDIA 非商用许可**，PyMuPDF 为 **AGPL-3.0**（Artifex 另售商业许可）。完整组件授权表见 [许可证](#许可证) 章节。
+> 第三方组件适用各自的许可，商业部署须自行清理：LocateAnything-3B 权重采用 **NVIDIA 非商用许可**，PyMuPDF 为 **AGPL-3.0**（Artifex 另售商业许可）。完整组件授权表见 [许可证](#许可证) 章节。
 >
-> 商业授权、支持、采购条款与定制交付：**wwang11@alumni.nd.edu**
+> 支持、采购条款与定制交付：**wwang11@alumni.nd.edu**
 
 <p>
   <a href="#概览">概览</a> &middot;
@@ -440,15 +440,15 @@ npm run build
 
 ## 许可证
 
-本项目采用自定义的 [个人使用许可证](./LICENSE)：
+本项目采用 [MIT 许可证](./LICENSE)：
 
-- 个人可免费用于个人、非商业目的，包括个人项目、学习、研究、私人实验与演示。
-- 付费交付、咨询交付、公司、机构、政府部门、团队及其他组织，在生产使用、产品集成、SaaS、托管服务、OEM 使用、再分发与采购场景下，需要单独的商业许可证。
+- 任何个人和机构都可以免费使用、复制、修改、合并、发布、分发、再许可和销售本软件，包括商业用途，只需在软件副本中保留版权声明和许可声明。
+- 2026 年 12 月 20 日之前发布的版本（截至提交 `b14f8a5`）仍适用 [DataInfra RedactionEverything 个人使用许可证 1.0](https://github.com/ttttccxxui/DataInfra-RedactionEverything/blob/b14f8a5ba87c49ba2f975aa3f881bcd1ffc45bae/LICENSE)。
 - 模型权重、第三方依赖与数据集受各自许可证约束。
 
 ### 商业部署的第三方授权
 
-本项目的商业许可证**不覆盖**第三方组件。任何商业或生产部署前，请自行清理以下授权：
+本项目的 MIT 许可证**不覆盖**第三方组件。任何商业或生产部署前，请自行清理以下授权：
 
 | 组件 | 许可证 | 商用含义 |
 |---|---|---|
@@ -458,7 +458,7 @@ npm run build
 | PaddleOCR / PP-OCRv6 / PP-StructureV3 / PaddleOCR-VL | Apache-2.0 | 按 Apache 条款可商用。 |
 | vLLM、Transformers、OpenCV | Apache-2.0 | 按 Apache 条款可商用。 |
 
-商业授权：**wwang11@alumni.nd.edu**
+支持与定制交付：**wwang11@alumni.nd.edu**
 
 ---
 
