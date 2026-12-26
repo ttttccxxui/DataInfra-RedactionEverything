@@ -219,7 +219,7 @@ async def pull_files(
     job_id: str | None = None,
 ) -> dict[str, Any]:
     """拉取远程文件并登记。部分成功语义，登记链复用 process_upload。"""
-    from app.core.file_validation import validate_magic_bytes
+    from app.core.file_validation import contained_path, validate_magic_bytes
     from app.services.file_management_service import process_upload
 
     src = _get_source(owner_id, source_id)
@@ -238,8 +238,8 @@ async def pull_files(
                 continue
             remote = posixpath.join(base, name)
             file_id = str(uuid.uuid4())
-            tmp_dest = os.path.join(settings.UPLOAD_DIR, f".pulling_{file_id}{ext}")
-            dest = os.path.join(settings.UPLOAD_DIR, f"{file_id}{ext}")
+            tmp_dest = contained_path(settings.UPLOAD_DIR, f".pulling_{file_id}{ext}")
+            dest = contained_path(settings.UPLOAD_DIR, f"{file_id}{ext}")
             try:
                 client.get(remote, tmp_dest)
                 size = os.path.getsize(tmp_dest)

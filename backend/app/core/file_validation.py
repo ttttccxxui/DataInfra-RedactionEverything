@@ -107,3 +107,16 @@ def safe_path_in_dir(file_path: str, allowed_dir: str) -> bool:
         return resolved_file == resolved_dir or resolved_file.is_relative_to(resolved_dir)
     except (OSError, ValueError):
         return False
+
+
+def contained_path(base_dir: str, *parts: str) -> str:
+    """Join *parts* under *base_dir*; return the resolved path or raise ValueError.
+
+    Same containment rule as ``safe_path_in_dir`` (symlinks resolved), but it
+    hands back the checked path, so callers only ever touch the verified value.
+    """
+    base = os.path.realpath(base_dir)
+    candidate = os.path.realpath(os.path.join(base, *parts))
+    if candidate != base and not candidate.startswith(base + os.sep):
+        raise ValueError("path escapes its base directory")
+    return candidate

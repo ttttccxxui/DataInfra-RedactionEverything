@@ -918,9 +918,15 @@ def _description_for_type_id(prompt: str, type_id: str) -> str:
         flags=re.S,
     )
     if block_match:
-        query_match = re.search(r"^\s*Query:\s*(.+)$", block_match.group(0), flags=re.M)
-        if query_match and query_match.group(1).strip():
-            return query_match.group(1).strip()
+        # First "Query:" line of the block. A plain line scan: the old
+        # r"^\s*Query:\s*(.+)$" regex backtracked polynomially on long blank runs.
+        for line in block_match.group(0).split("\n"):
+            stripped = line.strip()
+            if stripped.startswith("Query:"):
+                query = stripped[len("Query:"):].strip()
+                if query:
+                    return query
+                break
     name_match = re.search(rf"type_id={escaped};\s*name=([^\n\r]+)", prompt)
     if name_match and name_match.group(1).strip():
         return name_match.group(1).strip()
@@ -1596,6 +1602,26 @@ async def detect(req: DetectRequest) -> dict[str, Any]:
     return {"boxes": boxes, "elapsed": elapsed, "model": MODEL_NAME}
 
 
+def _free_form_description(prompt: str) -> str:
+    """X in a free-form "Locate all X[ in box format][.]" prompt, else "object".
+
+    Linear scan; the old lazy-group regex backtracked polynomially on long
+    whitespace runs.
+    """
+    m = re.search(r"Locate all\s", prompt, flags=re.I)
+    if not m:
+        return "object"
+    line = prompt[m.end():].lstrip().split("\n", 1)[0]
+    end = len(line)
+    dot = line.find(".")
+    if dot >= 0:
+        end = dot
+    in_box = re.search(r"\sin box format", line, flags=re.I)
+    if in_box and in_box.start() < end:
+        end = in_box.start()
+    return line[:end].strip() or "object"
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(req: ChatCompletionRequest) -> dict[str, Any]:
     if req.stream:
@@ -1613,9 +1639,7 @@ async def chat_completions(req: ChatCompletionRequest) -> dict[str, Any]:
         targets = [(tid, _description_for_type_id(prompt, tid)) for tid in allowed_ids]
     else:
         # Free-form grounding prompt (e.g. warmup_models.py)
-        m = re.search(r"Locate all\s+(.+?)(?:\s+in box format|\.|$)", prompt, flags=re.I)
-        desc = m.group(1).strip() if m else "object"
-        targets = [("object", desc)]
+        targets = [("object", _free_form_description(prompt))]
 
     async with service.lock:
         boxes = await asyncio.to_thread(
