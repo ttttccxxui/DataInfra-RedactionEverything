@@ -347,7 +347,7 @@ def build_job_export_zip(*, owner_id: str, job_id: str, store: StructuredStore |
     exports = store.list_exports(owner_id=owner_id, job_id=job_id)
     if not exports:
         raise ValueError("no structured exports ready")
-    owner_dir = os.path.join(settings.OUTPUT_DIR, "structured", safe_filename(owner_id))
+    owner_dir = contained_path(os.path.join(settings.OUTPUT_DIR, "structured"), safe_filename(owner_id))
     out_dir = contained_path(owner_dir, job_id)
     os.makedirs(out_dir, exist_ok=True)
     zip_path = os.path.join(out_dir, "structured-redacted.zip")
