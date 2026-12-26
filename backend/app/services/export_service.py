@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.config import settings
+from app.core.file_validation import contained_path
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +182,7 @@ def _safe_filename(name: str) -> str:
 
 
 def _safe_owner_dir(owner_id: str) -> str:
-    return os.path.join(exports_root(), _safe_filename(owner_id or "anonymous"))
+    return contained_path(exports_root(), _safe_filename(owner_id or "anonymous"))
 
 
 class ExportTaskManager:
@@ -289,10 +290,11 @@ class ExportTaskManager:
             return None
         if not _VOLUME_NAME_RE.match(name or ""):
             return None
-        from app.core.file_validation import safe_path_in_dir
-
-        path = os.path.join(task.out_dir, name)
-        if not safe_path_in_dir(path, task.out_dir) or not os.path.isfile(path):
+        try:
+            path = contained_path(task.out_dir, name)
+        except ValueError:
+            return None
+        if not os.path.isfile(path):
             return None
         return path
 

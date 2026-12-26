@@ -25,6 +25,7 @@ from typing import Any
 from app.core.config import settings
 from app.core.file_validation import (  # canonical source; re-exported for backward compat
     MAGIC_BYTES,  # noqa: F401
+    contained_path,
     get_file_type,
     safe_path_in_dir,
     validate_magic_bytes,
@@ -733,7 +734,7 @@ def _safe_owner_segment(owner_id: str) -> str:
 
 def import_inbox_dir(owner_id: str) -> str:
     base = settings.IMPORT_INBOX_DIR or os.path.join(settings.DATA_DIR, "import_inbox")
-    path = os.path.join(base, _safe_owner_segment(owner_id))
+    path = contained_path(base, _safe_owner_segment(owner_id))
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -777,8 +778,12 @@ async def import_inbox_files(
     imported: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     for name in filenames[:2000]:
-        src = os.path.realpath(os.path.join(inbox, name))
         # 路径穿越防护：必须落在本人 inbox 内
+        try:
+            src = contained_path(inbox, name)
+        except ValueError:
+            failed.append({"name": name, "reason": "文件不存在"})
+            continue
         if os.path.dirname(src) != inbox or not os.path.isfile(src):
             failed.append({"name": name, "reason": "文件不存在"})
             continue
@@ -796,7 +801,7 @@ async def import_inbox_files(
             failed.append({"name": name, "reason": f"文件内容与扩展名 {ext} 不匹配"})
             continue
         file_id = str(uuid.uuid4())
-        dest = os.path.realpath(os.path.join(settings.UPLOAD_DIR, f"{file_id}{ext}"))
+        dest = contained_path(settings.UPLOAD_DIR, f"{file_id}{ext}")
         try:
             shutil.move(src, dest)  # 同盘瞬时；跨设备自动 copy+unlink
         except OSError as exc:

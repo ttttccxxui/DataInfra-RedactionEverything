@@ -46,20 +46,15 @@ class LdapIdentity:
     groups: list[str] = field(default_factory=list)
 
 
-# RFC 4515 检索过滤器转义（最小集：\ ( ) * NUL）。逐字符替换，
-# 反斜杠天然不会被二次转义。
-_RFC4515_ESCAPES = {
-    "\\": "\\5c",
-    "*": "\\2a",
-    "(": "\\28",
-    ")": "\\29",
-    "\x00": "\\00",
-}
-
-
 def escape_filter_value(value: str) -> str:
-    """Escape *value* for safe embedding in an LDAP search filter (RFC 4515)."""
-    return "".join(_RFC4515_ESCAPES.get(ch, ch) for ch in str(value))
+    """Escape *value* for safe embedding in an LDAP search filter (RFC 4515).
+
+    用 ldap3 自带的转义（\\ ( ) * NUL）；只在 LDAP 登录路径上调用，
+    LDAP_ENABLED=false 时仍不 import ldap3。
+    """
+    from ldap3.utils.conv import escape_filter_chars
+
+    return escape_filter_chars(str(value))
 
 
 def _parse_group_role_map() -> dict[str, str]:

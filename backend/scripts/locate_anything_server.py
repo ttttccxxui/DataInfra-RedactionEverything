@@ -634,9 +634,15 @@ def _description_for_type_id(prompt: str, type_id: str) -> str:
         flags=re.S,
     )
     if block_match:
-        query_match = re.search(r"^\s*Query:\s*(.+)$", block_match.group(0), flags=re.M)
-        if query_match and query_match.group(1).strip():
-            return query_match.group(1).strip()
+        # First "Query:" line of the block. A plain line scan: the old
+        # r"^\s*Query:\s*(.+)$" regex backtracked polynomially on long blank runs.
+        for line in block_match.group(0).split("\n"):
+            stripped = line.strip()
+            if stripped.startswith("Query:"):
+                query = stripped[len("Query:"):].strip()
+                if query:
+                    return query
+                break
     name_match = re.search(rf"type_id={escaped};\s*name=([^\n\r]+)", prompt)
     if name_match and name_match.group(1).strip():
         return name_match.group(1).strip()

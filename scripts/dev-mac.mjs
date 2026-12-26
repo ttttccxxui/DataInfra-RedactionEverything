@@ -44,6 +44,13 @@ const fileEnv = {
   ...parseEnv(path.join(repoRoot, '.env')),
 };
 
+// Values this launcher also prints (log lines, startup errors) are read per key
+// with the same precedence as `env` below (.env over the shell), never through
+// `env`, which carries the whole process environment to the child services.
+const launcherSetting = (name) => fileEnv[name] ?? process.env[name];
+const hasMacQuantize = fileEnv.HAS_MAC_QUANTIZE || 'Q8_0';
+const locateAnythingPort = fileEnv.LOCATE_ANYTHING_PORT || '8090';
+
 const env = {
   ...process.env,
   ...fileEnv,
@@ -66,7 +73,7 @@ const env = {
   HAS_TEXT_GPU_PROVIDER: fileEnv.HAS_TEXT_GPU_PROVIDER || 'metal',
   HAS_TEXT_N_GPU_LAYERS: fileEnv.HAS_TEXT_N_GPU_LAYERS || '-1',
   LOCATE_ANYTHING_ENABLED: fileEnv.LOCATE_ANYTHING_ENABLED || '1',
-  LOCATE_ANYTHING_PORT: fileEnv.LOCATE_ANYTHING_PORT || '8090',
+  LOCATE_ANYTHING_PORT: locateAnythingPort,
   LOCATE_ANYTHING_DEVICE: fileEnv.LOCATE_ANYTHING_DEVICE || 'mps',
   VISUAL_FEATURES_BASE_URL: fileEnv.VISUAL_FEATURES_BASE_URL || 'http://127.0.0.1:8090',
   VISUAL_FEATURES_MODEL_NAME: fileEnv.VISUAL_FEATURES_MODEL_NAME || 'YOLOWorld-MPS-Visual',
@@ -87,13 +94,13 @@ const env = {
   MAC_OCR_CONCURRENCY: fileEnv.MAC_OCR_CONCURRENCY || '2',
   MAC_VISUAL_HALF: fileEnv.MAC_VISUAL_HALF || '1',
   HAS_LLAMA_PARALLEL_SLOTS: fileEnv.HAS_LLAMA_PARALLEL_SLOTS || '4',
-  HAS_MAC_QUANTIZE: fileEnv.HAS_MAC_QUANTIZE || 'Q8_0',
+  HAS_MAC_QUANTIZE: hasMacQuantize,
 };
 
-const backendPython = path.resolve(repoRoot, env.MAC_BACKEND_VENV || '.venv', 'bin', 'python');
-const ocrPython = path.resolve(repoRoot, env.MAC_OCR_VENV || '.venv-ocr', 'bin', 'python');
-const visionPython = path.resolve(repoRoot, env.MAC_VISION_VENV || '.venv-vision', 'bin', 'python');
-const locatePort = Number(env.LOCATE_ANYTHING_PORT || '8090');
+const backendPython = path.resolve(repoRoot, launcherSetting('MAC_BACKEND_VENV') || '.venv', 'bin', 'python');
+const ocrPython = path.resolve(repoRoot, launcherSetting('MAC_OCR_VENV') || '.venv-ocr', 'bin', 'python');
+const visionPython = path.resolve(repoRoot, launcherSetting('MAC_VISION_VENV') || '.venv-vision', 'bin', 'python');
+const locatePort = Number(locateAnythingPort);
 
 function resolveBackendPath(rawPath, fallbackRelative) {
   const value = (rawPath || fallbackRelative).trim();
@@ -129,7 +136,7 @@ function detectPerformanceCores() {
 }
 
 function resolveQuantizedHasModel(sourceModel) {
-  const targetQuant = String(env.HAS_MAC_QUANTIZE || '').trim().toUpperCase();
+  const targetQuant = String(hasMacQuantize).trim().toUpperCase();
   if (!targetQuant || ['OFF', 'NONE', '0', 'FALSE', 'F16', 'BF16'].includes(targetQuant)) {
     return sourceModel;
   }
@@ -267,7 +274,7 @@ function checkPrereqs() {
       throw new Error(`Missing ${label} (${binPath}). Create it with:\n  ${hint}`);
     }
   }
-  const hasModel = resolveBackendPath(env.HAS_MODEL_PATH, 'models/has/has_4.0_0.6B.gguf');
+  const hasModel = resolveBackendPath(launcherSetting('HAS_MODEL_PATH'), 'models/has/has_4.0_0.6B.gguf');
   if (!existsSync(hasModel)) {
     throw new Error(`Missing HaS GGUF model at ${hasModel}. Download xuanwulab/HaS_4.0_0.6B_GGUF (has_4.0_0.6B.gguf).`);
   }

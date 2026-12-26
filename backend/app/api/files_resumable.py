@@ -27,6 +27,7 @@ from app.api.files import _upload_throttle  # shared per-user upload rate limite
 from app.core.audit import audit_log
 from app.core.auth import require_auth
 from app.core.config import settings
+from app.core.file_validation import contained_path
 from app.core.idempotency import check_idempotency, save_idempotency
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,10 @@ class ResumableUploadInitBody(BaseModel):
 
 def _resumable_owner_dir(owner_id: str) -> str:
     safe_owner = re.sub(r"[^A-Za-z0-9_.@-]", "_", str(owner_id or "local_user"))
-    return os.path.join(settings.UPLOAD_DIR, "partial", safe_owner)
+    try:
+        return contained_path(os.path.join(settings.UPLOAD_DIR, "partial"), safe_owner)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="无效的用户标识")
 
 
 def _resumable_paths(owner_id: str, upload_id: str) -> tuple[str, str]:
@@ -57,8 +61,8 @@ def _resumable_paths(owner_id: str, upload_id: str) -> tuple[str, str]:
         raise HTTPException(status_code=404, detail="上传会话不存在")
     owner_dir = _resumable_owner_dir(owner_id)
     return (
-        os.path.join(owner_dir, f"{upload_id}.part"),
-        os.path.join(owner_dir, f"{upload_id}.json"),
+        contained_path(owner_dir, f"{upload_id}.part"),
+        contained_path(owner_dir, f"{upload_id}.json"),
     )
 
 

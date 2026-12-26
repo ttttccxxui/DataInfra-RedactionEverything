@@ -1,6 +1,7 @@
 """Structured table de-identification API."""
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -30,6 +31,7 @@ from app.services.job_store import JobStore, get_job_store
 from app.services.structured_store import StructuredStore, get_structured_store
 
 router = APIRouter(prefix="/structured", tags=["structured redaction"])
+logger = logging.getLogger(__name__)
 
 
 class StructuredDatasetSelection(BaseModel):
@@ -111,10 +113,15 @@ async def list_datasets(
 async def test_connection(body: StructuredConnectionTestRequest) -> dict[str, Any]:
     try:
         return structured_service.test_connection(body.model_dump())
-    except Exception as exc:
+    except ValueError as exc:
+        # 本服务自己的校验提示（主机白名单、引擎、sqlite 路径）照常返回
+        raise _error(exc)
+    except Exception:
+        # 驱动原始报错带内网主机/端口细节，只进服务端日志
+        logger.warning("structured connection test failed", exc_info=True)
         return {
             "ok": False,
-            "message": str(exc),
+            "message": "connection failed; check host, port, credentials and database name (details in server log)",
             "engine": body.engine,
             "dataset_count": 0,
         }

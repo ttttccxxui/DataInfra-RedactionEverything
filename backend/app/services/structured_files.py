@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from app.core.config import settings
+from app.core.file_validation import contained_path
 from app.services.structured_common import (
     MAX_PROFILE_ROWS,
     SUPPORTED_FILE_EXTENSIONS,
@@ -25,7 +26,7 @@ from app.services.structured_store import StructuredStore, get_structured_store
 
 
 def get_upload_dir(owner_id: str) -> str:
-    root = os.path.join(settings.DATA_DIR, "structured_uploads", safe_filename(owner_id))
+    root = contained_path(os.path.join(settings.DATA_DIR, "structured_uploads"), safe_filename(owner_id))
     os.makedirs(root, exist_ok=True)
     return root
 
@@ -51,7 +52,7 @@ def save_structured_upload_stream(*, owner_id: str, filename: str, fileobj) -> t
     stored = f"{uuid.uuid4().hex}_{safe_filename(filename)}"
     if ext and not stored.lower().endswith(ext):
         stored = f"{stored}{ext}"
-    path = os.path.join(get_upload_dir(owner_id), stored)
+    path = contained_path(get_upload_dir(owner_id), stored)
     max_bytes = int(getattr(settings, "STRUCTURED_MAX_FILE_SIZE", 200 * 1024**2))
     copy_stream_with_limit(fileobj, path, max_bytes)
     return path, kind
